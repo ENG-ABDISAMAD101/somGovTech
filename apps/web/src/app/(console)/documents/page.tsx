@@ -23,6 +23,7 @@ import { MINISTRIES } from '@somgov/shared'
 import { FancySelect, Modal } from '@somgov/ui'
 import { useApi } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
+import { PageSkeleton, type SkeletonColumn } from '@/components/skeletons'
 
 type DocRow = {
   id: string
@@ -84,10 +85,10 @@ function StatCard({
 }) {
   const tones = {
     white: 'bg-white border-[#e2e8f0] text-[#0f172a]',
-    green: 'bg-[#f0fdf4] border-[#dcfce7] text-[#15803d]',
-    amber: 'bg-[#fffbeb] border-[#fef3c7] text-[#b45309]',
-    blue: 'bg-[#eff6ff] border-[#dbeafe] text-[#1d4ed8]',
-    rose: 'bg-[#fff1f2] border-[#ffe4e6] text-[#e11d48]',
+    green: 'bg-white border-[#e5e5e5] text-[#15803d]',
+    amber: 'bg-white border-[#e5e5e5] text-[#b45309]',
+    blue: 'bg-white border-[#e5e5e5] text-[#0a0a0a]',
+    rose: 'bg-white border-[#e5e5e5] text-[#e11d48]',
   }
   return (
     <article className={`rounded-2xl border p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${tones[tone]}`}>
@@ -156,23 +157,28 @@ function FileThumb({ ext }: { ext?: string }) {
   )
 }
 
+const SKELETON_COLUMNS: SkeletonColumn[] = [
+  { label: 'Document', kind: 'media' },
+  { label: 'Ministry', kind: 'text' },
+  { label: 'Language', kind: 'pill' },
+  { label: 'Chunks', kind: 'text' },
+  { label: 'Status', kind: 'status' },
+  { label: 'Uploaded', kind: 'text' },
+  { label: 'Actions', kind: 'actions', actions: 3 },
+]
+
 function SkeletonDocuments() {
+  const { t } = useI18n()
   return (
-    <div className="space-y-6">
-      <div className="space-y-3">
-        <div className="skeleton h-9 w-48" />
-        <div className="skeleton h-4 w-72" />
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="rounded-2xl border border-[#e2e8f0] bg-white p-5">
-            <div className="skeleton h-4 w-24" />
-            <div className="skeleton mt-6 h-9 w-16" />
-          </div>
-        ))}
-      </div>
-      <div className="skeleton h-64 w-full rounded-2xl" />
-    </div>
+    <PageSkeleton
+      title={t('nav.documents')}
+      description="Official ministry knowledge for SOMGOV AI — answers stay grounded in uploaded documents only."
+      action
+      stats={4}
+      extraStats={2}
+      filters={4}
+      columns={SKELETON_COLUMNS}
+    />
   )
 }
 

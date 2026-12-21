@@ -112,7 +112,7 @@ export default function WhatsAppPage() {
         </div>
         <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium ring-1 ${copy.tone}`}>
           <span className={`h-2.5 w-2.5 rounded-full ${copy.dot}`} />
-          {copy.label}
+          {state ? copy.label : <span className="skeleton inline-block h-4 w-24 align-middle" />}
         </span>
       </header>
 
@@ -132,7 +132,7 @@ export default function WhatsAppPage() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-lg font-semibold text-slate-900">Connection</h2>
-              <p className="mt-1 text-sm text-slate-500">{copy.hint}</p>
+              <p className="mt-1 text-sm text-slate-500">{state ? copy.hint : <span className="skeleton inline-block h-3 w-56 align-middle" />}</p>
             </div>
             <div className="flex flex-col items-end gap-2">
               <button
@@ -187,11 +187,11 @@ export default function WhatsAppPage() {
           <dl className="mt-6 grid grid-cols-2 gap-4 text-sm">
             <div className="rounded-2xl bg-slate-50 p-4">
               <dt className="text-xs uppercase tracking-wide text-slate-500">Status</dt>
-              <dd className="mt-1 font-medium text-slate-900">{copy.label}</dd>
+              <dd className="mt-1 font-medium text-slate-900">{state ? copy.label : <span className="skeleton inline-block h-4 w-24 align-middle" />}</dd>
             </div>
             <div className="rounded-2xl bg-slate-50 p-4">
               <dt className="text-xs uppercase tracking-wide text-slate-500">Starts on boot</dt>
-              <dd className="mt-1 font-medium text-slate-900">{state?.enabled ? 'Yes' : 'No'}</dd>
+              <dd className="mt-1 font-medium text-slate-900">{state ? (state.enabled ? 'Yes' : 'No') : <span className="skeleton block h-4 w-10" />}</dd>
             </div>
             <div className="col-span-2 rounded-2xl bg-slate-50 p-4">
               <dt className="text-xs uppercase tracking-wide text-slate-500">Engine</dt>
@@ -228,7 +228,13 @@ export default function WhatsAppPage() {
 
         {/* QR / ready card */}
         <section className="flex min-h-[360px] flex-col items-center justify-center rounded-3xl bg-gradient-to-br from-white to-slate-50 p-6 text-center shadow-sm ring-1 ring-slate-200">
-          {state?.status === 'qr' && state.qrDataUrl ? (
+          {!state && !loadError ? (
+            <div className="flex flex-col items-center gap-4" aria-busy="true" aria-label="Loading">
+              <div className="skeleton h-64 w-64 !rounded-3xl" />
+              <div className="skeleton h-4 w-40" />
+              <div className="skeleton h-3 w-56" />
+            </div>
+          ) : state?.status === 'qr' && state.qrDataUrl ? (
             <>
               <div className="rounded-3xl bg-white p-4 shadow-lg ring-1 ring-slate-200">
                 {/* eslint-disable-next-line @next/next/no-img-element */}

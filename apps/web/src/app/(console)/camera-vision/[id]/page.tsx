@@ -5,10 +5,12 @@ import { useParams } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { taxStatusToOverlayColor } from '@somgov/shared'
 import { Button, SourceBadge } from '@somgov/ui'
+import { DetectionWorkspace, type DetectionScene } from '@/components/detection-workspace'
 import VisionOverlay, { type VisionTrack, type VisionTracksFile } from '@/components/vision-overlay'
 import { useApi } from '@/lib/auth'
 import { visionPlaybackUrl } from '@/lib/vision-media'
 import { applyTaxLookupToTracks, collectTrackPlateQueries, type TaxLookupRow } from '@/lib/vision-tax'
+import { SplitSkeleton } from '@/components/skeletons'
 
 type Scene = {
   id: string
@@ -107,6 +109,30 @@ export default function CameraVisionScenePage() {
     if (selected == null || !tracks) return null
     return tracks.tracks.find((t) => t.track_id === selected) || null
   }, [selected, tracks])
+
+  // Scenes processed by vehicle detection use the same read-only player as Traffic.
+  const processed = scene?.status === 'READY' && Boolean((scene as { detection?: unknown }).detection)
+  if (processed) {
+    return (
+      <div className="flex h-[calc(100vh-4rem)] flex-col gap-3 p-4">
+        <div>
+          <Link href="/camera-vision" className="text-xs font-semibold uppercase tracking-[0.14em] text-[#94a3b8]">
+            ← Camera Vision
+          </Link>
+          <h1 className="font-serif text-3xl text-[#0f172a]">{scene!.name}</h1>
+        </div>
+        <DetectionWorkspace scene={scene as unknown as DetectionScene} />
+      </div>
+    )
+  }
+
+  if (!scene && !error) {
+    return (
+      <div className="p-4">
+        <SplitSkeleton />
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col gap-3 p-4">

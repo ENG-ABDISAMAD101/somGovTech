@@ -1,7 +1,7 @@
 import { API } from '@/lib/auth'
 
 /** Native HTML5 video URL — API accepts ?access_token= and HTTP Range (206). */
-export function visionPlaybackUrl(sceneId: string, token: string, which: 'playback' | 'original' | 'preview' = 'playback') {
+export function visionPlaybackUrl(sceneId: string, token: string, which: 'playback' | 'original' | 'preview' | 'thumbnail' = 'playback') {
   const q = new URLSearchParams({
     which,
     access_token: token,

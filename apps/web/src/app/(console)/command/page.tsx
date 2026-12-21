@@ -31,10 +31,10 @@ type StatTone = 'white' | 'green' | 'amber' | 'blue' | 'rose'
 
 const tones: Record<StatTone, { card: string; icon: string }> = {
   white: { card: 'bg-white border-[#e2e8f0]', icon: 'bg-[#f1f5f9] text-[#0f172a]' },
-  green: { card: 'bg-[#f0fdf4] border-[#dcfce7]', icon: 'bg-white/80 text-[#15803d]' },
-  amber: { card: 'bg-[#fffbeb] border-[#fef3c7]', icon: 'bg-white/80 text-[#b45309]' },
-  blue: { card: 'bg-[#eff6ff] border-[#dbeafe]', icon: 'bg-white/80 text-[#1d4ed8]' },
-  rose: { card: 'bg-[#fff1f2] border-[#ffe4e6]', icon: 'bg-white/80 text-[#e11d48]' },
+  green: { card: 'bg-white border-[#e5e5e5]', icon: 'bg-[#f5f5f5] text-[#15803d]' },
+  amber: { card: 'bg-white border-[#e5e5e5]', icon: 'bg-[#f5f5f5] text-[#b45309]' },
+  blue: { card: 'bg-white border-[#e5e5e5]', icon: 'bg-[#f5f5f5] text-[#0a0a0a]' },
+  rose: { card: 'bg-white border-[#e5e5e5]', icon: 'bg-[#f5f5f5] text-[#e11d48]' },
 }
 
 function SkeletonBlock({ className = '' }: { className?: string }) {

@@ -56,12 +56,19 @@ describe('RBAC endpoint matrix', () => {
     }
   })
 
-  it('keeps a traffic officer out of another district camera', async () => {
-    const access = await token('traffic@somgov.so')
-    const response = await app.inject({ method: 'GET', url: '/cameras', headers: auth(access) })
-    const body = response.json()
-    assert.equal(response.statusCode, 200)
-    assert.equal(body.cameras.some((camera: { id: string }) => camera.id === 'cam-lido'), false)
-    assert.equal(body.cameras.some((camera: { id: string }) => camera.id === 'cam-km4'), true)
+  it('limits one-page officers to the calls their page needs', async () => {
+    const checks: Array<[string, string, number]> = [
+      ['traffic@somgov.so', '/vision/processed', 200],
+      ['traffic@somgov.so', '/cameras', 403],
+      ['traffic@somgov.so', '/vehicles', 403],
+      ['traffic@somgov.so', '/checkpoints', 403],
+      ['checkpoint@somgov.so', '/checkpoints', 200],
+      ['checkpoint@somgov.so', '/vehicles', 403],
+      ['checkpoint@somgov.so', '/vision/processed', 403],
+    ]
+    for (const [email, url, status] of checks) {
+      const response = await app.inject({ method: 'GET', url, headers: auth(await token(email)) })
+      assert.equal(response.statusCode, status, `${email} ${url} -> ${response.statusCode}`)
+    }
   })
 })

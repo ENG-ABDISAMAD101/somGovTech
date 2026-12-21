@@ -20,6 +20,7 @@ import { HttpError, parse, pub } from '../http'
 import {
   VISION_MAX_UPLOAD_BYTES,
   VISION_PART_SIZE,
+  createDiskCache,
   looksLikeVideoContainer,
   parseBytesRange,
   type CompletedPart,
@@ -37,20 +38,30 @@ const createSceneSchema = z.object({
   contentType: z.string().min(3).max(120).default('video/mp4'),
   /** Optional matching timestamp-based events JSON, uploaded alongside the video. */
   hasEvents: z.boolean().default(false),
-  /** Legacy analysis settings — only the manual /analyze route reads them. Upload never sends them. */
+  /** Queue vehicle detection and tracking once the upload completes. */
+  process: z.boolean().default(false),
+  location: z.string().trim().max(160).optional(),
+  /** Detection settings read by the vision worker. */
   analysisSettings: z
     .object({
       vehicleModel: z.string().default('yolo11n'),
       plateModel: z.string().default('crop-ocr'),
       ocrEngine: z.string().default('paddleocr'),
-      confThreshold: z.number().min(0.1).max(0.95).default(0.35),
+      confThreshold: z.number().min(0.1).max(0.95).default(0.25),
+      iouThreshold: z.number().min(0.1).max(0.9).default(0.5),
+      /** Tracks whose median confidence is below this are uncertain and shown red. */
+      inspectionConfidence: z.number().min(0).max(1).default(0.35),
+      /** How long a lost vehicle keeps its ID. */
+      trackTimeoutSec: z.number().min(0.3).max(10).default(1.5),
+      /** Optional renaming of model classes. Off by default: renaming "truck" mislabelled real trucks. */
+      classMap: z.record(z.enum(['bajaj', 'car', 'bus', 'truck', 'motorcycle', 'bicycle'])).default({}),
       tracker: z.enum(['bytetrack', 'botsort']).default('bytetrack'),
       stabilize: z.boolean().default(false),
       device: z.enum(['auto', 'cpu', 'cuda']).default('auto'),
       /** Detection/OCR sample rate; ByteTrack runs only on sampled frames (IDs stay consistent at this cadence). */
-      sampleFps: z.number().min(1).max(15).default(3),
+      sampleFps: z.number().min(1).max(15).default(8),
       inferenceBackend: z.enum(['auto', 'torch', 'onnx', 'openvino']).default('auto'),
-      imgsz: z.number().int().min(320).max(960).default(512),
+      imgsz: z.number().int().min(320).max(960).default(768),
     })
     .optional(),
 })
@@ -113,6 +124,13 @@ function presentScene(doc: Record<string, any>) {
     disclaimer: NOT_A_VIOLATION_VISION,
     taxColorNote: 'GREEN=paid RED=due BLUE=unknown (DB GRAY mapped to BLUE in UI)',
   }
+}
+
+/** The disk copy of a stored object when there is a complete one, otherwise the storage itself. */
+async function sourceFor(app: FastifyInstance, key: string, expectedSize?: number) {
+  const disk = createDiskCache()
+  const copy = await disk.head(key)
+  return copy?.size && (!expectedSize || copy.size === expectedSize) ? disk : app.storage
 }
 
 async function enqueueJob(app: FastifyInstance, sceneId: string) {
@@ -262,7 +280,10 @@ export async function registerVision(app: FastifyInstance) {
       recognitionRate: null,
       source: 'recorded' as DataSource,
       establishesViolation: false,
-      analysisSettings: null,
+      analysisSettings: body.process ? createSceneSchema.shape.analysisSettings.parse(body.analysisSettings ?? {}) : null,
+      processRequested: body.process,
+      location: body.location || null,
+      detection: null,
       eventsKey: null,
       eventsSceneId: null,
       eventCount: null,
@@ -455,6 +476,9 @@ export async function registerVision(app: FastifyInstance) {
         },
       },
     )
+    // Processing runs in the separate vision worker, so this request returns at once.
+    if (doc.processRequested) await enqueueJob(app, id)
+
     await audit(req, {
       action: 'vision.upload.complete',
       resource: 'visionScene',
@@ -559,7 +583,9 @@ export async function registerVision(app: FastifyInstance) {
       doc.thumbnailKey,
       doc.reportKey,
     ]) {
-      if (key) await app.storage.delete?.(key)
+      if (!key) continue
+      await app.storage.delete?.(key)
+      await createDiskCache().delete?.(key)
     }
     await app.db.collection('visionJobs').deleteMany({ sceneId: id })
     await app.db.collection('visionScenes').deleteOne({ _id: id })
@@ -601,6 +627,14 @@ export async function registerVision(app: FastifyInstance) {
     const key = keyMap[which]
     if (!key) throw new HttpError(404, 'Media not available', 'NOT_FOUND')
 
+    const source = await sourceFor(app, key, which === 'original' ? doc.upload?.verifiedSize : undefined)
+
+    // Player opt-in: redirect video bytes straight to remote storage (access was checked above).
+    if (source === app.storage && (req.query as { direct?: string }).direct === '1' && (which === 'preview' || which === 'original')) {
+      const signed = await app.storage.signedGetUrl(key, 3600)
+      if (signed) return reply.redirect(signed, 302)
+    }
+
     // Prefer streaming object bytes (works for both local + S3). Signed URL returned only when ?redirect=1
     if ((req.query as { redirect?: string }).redirect === '1') {
       const signed = await app.storage.signedGetUrl(key, 3600)
@@ -618,11 +652,11 @@ export async function registerVision(app: FastifyInstance) {
 
     // Small JSON artifacts stay buffered; video uses Range-capable streaming
     if (which === 'tracks' || which === 'raw' || which === 'report' || which === 'thumbnail') {
-      const buf = await app.storage.get(key)
+      const buf = await source.get(key)
       return reply.type(type).header('Cache-Control', 'private, max-age=60').send(buf)
     }
 
-    const head = await app.storage.head(key)
+    const head = await source.head(key)
     if (!head) throw new HttpError(404, 'Media not available', 'NOT_FOUND')
     const rangeHeader = req.headers.range
     const range = parseBytesRange(typeof rangeHeader === 'string' ? rangeHeader : undefined, head.size)
@@ -634,7 +668,7 @@ export async function registerVision(app: FastifyInstance) {
     }
 
     try {
-      const opened = await app.storage.openRange(key, range)
+      const opened = await source.openRange(key, range)
       reply.header('Accept-Ranges', 'bytes')
       reply.header('Content-Length', String(opened.contentLength))
       reply.header('Cache-Control', 'private, max-age=120')
@@ -656,11 +690,85 @@ export async function registerVision(app: FastifyInstance) {
     }
   })
 
+  /** Cameras that have finished detection: the only ones the Traffic page lists. */
+  app.get('/vision/processed', view, async () => {
+    const rows = await app.db
+      .collection('visionScenes')
+      .find({ status: 'READY', detection: { $ne: null } })
+      .sort({ completedAt: -1 })
+      .limit(200)
+      .toArray()
+    return { scenes: rows.filter((r) => r.detection && r.tracksKey).map(presentScene), source: 'recorded' as DataSource }
+  })
+
+  app.get('/vision/scenes/:id/status', view, async (req) => {
+    const id = (req.params as { id: string }).id
+    const doc = await app.db.collection('visionScenes').findOne({ _id: id })
+    if (!doc) throw new HttpError(404, 'Scene not found', 'NOT_FOUND')
+    return {
+      sceneId: id,
+      status: doc.status,
+      progress: doc.progress ?? 0,
+      message: doc.progressMessage ?? null,
+      error: doc.error ?? null,
+    }
+  })
+
+  app.get('/vision/scenes/:id/stats', view, async (req) => {
+    const id = (req.params as { id: string }).id
+    const doc = await app.db.collection('visionScenes').findOne({ _id: id })
+    if (!doc?.detection) throw new HttpError(404, 'This scene has not been processed', 'NOT_PROCESSED')
+    return {
+      sceneId: id,
+      ...(doc.detection as Record<string, unknown>),
+      processing: doc.perf ?? null,
+      source: 'recorded' as DataSource,
+      establishesViolation: false,
+    }
+  })
+
+  /** Detections visible at one playback time, with normalised boxes. */
+  app.get('/vision/scenes/:id/detections', view, async (req) => {
+    const id = (req.params as { id: string }).id
+    const { t } = parse(z.object({ t: z.coerce.number().min(0) }), req.query)
+    const doc = await app.db.collection('visionScenes').findOne({ _id: id })
+    if (!doc?.tracksKey || !doc.detection) throw new HttpError(404, 'This scene has not been processed', 'NOT_PROCESSED')
+    const file = JSON.parse((await app.storage.get(doc.tracksKey)).toString('utf8')) as {
+      fps: number
+      sample_fps: number
+      tracks: Array<{
+        label: string
+        class: string
+        status: string
+        color: string
+        reason: string | null
+        frames: Array<{ frame: number; time_s: number; confidence: number; bbox: { x: number; y: number; w: number; h: number } }>
+      }>
+    }
+    const half = 0.5 / (file.sample_fps || 1) + 0.001
+    const detections = file.tracks.flatMap((track) => {
+      const hit = track.frames.find((f) => Math.abs(f.time_s - t) <= half)
+      if (!hit) return []
+      return [
+        {
+          trackId: track.label,
+          class: track.class,
+          confidence: hit.confidence,
+          bbox: { x: hit.bbox.x, y: hit.bbox.y, width: hit.bbox.w, height: hit.bbox.h },
+          status: track.status,
+          color: track.color,
+          reason: track.reason,
+        },
+      ]
+    })
+    return { cameraId: doc.cameraId, timestamp: t, frameNumber: Math.round(t * file.fps), detections, source: 'recorded' as DataSource }
+  })
+
   app.get('/vision/scenes/:id/tracks', view, async (req) => {
     const id = (req.params as { id: string }).id
     const doc = await app.db.collection('visionScenes').findOne({ _id: id })
     if (!doc?.tracksKey) throw new HttpError(404, 'Tracks not ready', 'NOT_FOUND')
-    const buf = await app.storage.get(doc.tracksKey)
+    const buf = await (await sourceFor(app, doc.tracksKey)).get(doc.tracksKey)
     const tracks = JSON.parse(buf.toString('utf8'))
     return { tracks, source: 'recorded' as DataSource, establishesViolation: false }
   })
@@ -1112,6 +1220,9 @@ export async function registerVision(app: FastifyInstance) {
           previewVideoKey: body.previewVideoKey ?? null,
           analyzedVideoKey: body.analyzedVideoKey ?? null,
           perf: body.perf ?? null,
+          detection: body.perf?.by_class
+            ? { total: body.totalVehicles, inspect: Number(body.perf.tracks_inspect) || 0, byClass: body.perf.by_class }
+            : null,
           duration: body.duration ?? null,
           fps: body.fps ?? null,
           width: body.width ?? null,
@@ -1408,7 +1519,7 @@ async function authorizeWorker(app: FastifyInstance, req: any, reply: any) {
 }
 
 /** Bearer header or ?access_token= — required for native <video src> Range requests. */
-async function authorizeMediaView(app: FastifyInstance, req: any, reply: any) {
+export async function authorizeMediaView(app: FastifyInstance, req: any, reply: any) {
   const q = (req.query as { access_token?: string }).access_token
   const header = req.headers.authorization
   const raw =

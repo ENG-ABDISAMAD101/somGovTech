@@ -4,7 +4,6 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  ArrowUpRight,
   Building2,
   Car,
   Cctv,
@@ -12,14 +11,12 @@ import {
   FileText,
   LayoutDashboard,
   LogOut,
+  Menu,
   Map,
   MessageCircle,
-  Radio,
-  ShieldCheck,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Route,
   ScanLine,
   ScrollText,
   Search,
@@ -27,15 +24,20 @@ import {
   Shield,
   Sun,
   Users,
+  X,
 } from 'lucide-react'
 import { hasPermission, type Permission, type Role } from '@somgov/shared'
 import { useAuth } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
+import { useTheme } from '@/lib/theme'
+import { UserMenu } from '@/components/user-menu'
+import { SidebarSearch } from '@/components/sidebar-search'
 
-const ACTIVE = '#111828'
-const INACTIVE = '#84888F'
-const SECTION = '#8B8F96'
-const MAIN_BG = '#F7F8FA'
+const ACTIVE = 'var(--nav-active)'
+const ACTIVE_TEXT = 'var(--nav-active-text)'
+const INACTIVE = 'var(--nav-inactive)'
+const SECTION = 'var(--nav-section)'
+const MAIN_BG = 'var(--main-bg)'
 const SIDE_W = 248
 const RAIL_W = 72
 
@@ -44,33 +46,35 @@ type NavItem = { href: string; key: string; permission: Permission; icon: typeof
 const overview: NavItem[] = [
   { href: '/command', key: 'nav.command', permission: 'report:read', icon: LayoutDashboard },
   { href: '/users', key: 'nav.users', permission: 'user:manage', icon: Users },
-  { href: '/reports', key: 'nav.reports', permission: 'report:read', icon: ScrollText },
 ]
 
 const operations: NavItem[] = [
   { href: '/vehicles', key: 'nav.vehicles', permission: 'vehicle:read', icon: Car },
   { href: '/tax', key: 'nav.tax', permission: 'tax:read', icon: ScrollText },
   { href: '/traffic', key: 'nav.traffic', permission: 'traffic:read', icon: Map },
-  { href: '/demo-traffic', key: 'nav.demoTraffic', permission: 'traffic:read', icon: Route },
   { href: '/checkpoints', key: 'nav.checkpoints', permission: 'checkpoint:read', icon: Shield },
   { href: '/cameras', key: 'nav.cameras', permission: 'camera:view', icon: Cctv },
   { href: '/camera-vision', key: 'nav.cameraVision', permission: 'camera:view', icon: Eye },
   { href: '/violations', key: 'nav.violations', permission: 'camera:view', icon: ScanSearch },
   { href: '/live', key: 'nav.live', permission: 'camera:view', icon: ScanLine },
-  { href: '/carla-cctv', key: 'nav.carlaCctv', permission: 'camera:view', icon: Cctv },
 ]
 
 const government: NavItem[] = [
   { href: '/documents', key: 'nav.documents', permission: 'document:read', icon: FileText },
   { href: '/ministries', key: 'nav.ministries', permission: 'assistant:use', icon: Building2 },
   { href: '/whatsapp', key: 'nav.whatsapp', permission: 'assistant:use', icon: MessageCircle },
-  { href: '/checkpoint-admin', key: 'nav.checkpointAdmin', permission: 'user:manage', icon: ShieldCheck },
-  { href: '/checkpoint-monitor', key: 'nav.checkpointMonitor', permission: 'checkpoint:operate', icon: Radio },
   { href: '/audit', key: 'nav.audit', permission: 'audit:read', icon: ScrollText },
 ]
 
+/** Officers whose job is one screen: they see that page and nothing else. */
+const ONLY_PAGE: Partial<Record<Role, string>> = {
+  TRAFFIC_USER: '/traffic',
+  CHECKPOINT_USER: '/checkpoints',
+}
+
 function filterLinks(items: NavItem[], role: Role) {
-  return items.filter((link) => hasPermission(role, link.permission))
+  const only = ONLY_PAGE[role]
+  return items.filter((link) => (only ? link.href === only : hasPermission(role, link.permission)))
 }
 
 function NavGroup({
@@ -114,11 +118,11 @@ function NavGroup({
                 className="flex h-10 w-10 items-center justify-center rounded-full transition"
                 style={
                   active
-                    ? { background: ACTIVE, color: '#ffffff' }
+                    ? { background: ACTIVE, color: ACTIVE_TEXT }
                     : { background: 'transparent', color: INACTIVE }
                 }
                 onMouseEnter={(event) => {
-                  if (!active) event.currentTarget.style.background = '#F3F4F6'
+                  if (!active) event.currentTarget.style.background = 'var(--nav-hover)'
                 }}
                 onMouseLeave={(event) => {
                   if (!active) event.currentTarget.style.background = 'transparent'
@@ -136,13 +140,13 @@ function NavGroup({
               className="flex items-center gap-2.5 rounded-full px-3 py-[8px] text-[13.5px] transition"
               style={
                 active
-                  ? { background: ACTIVE, color: '#ffffff', fontWeight: 500 }
+                  ? { background: ACTIVE, color: ACTIVE_TEXT, fontWeight: 500 }
                   : { background: 'transparent', color: INACTIVE, fontWeight: 400 }
               }
               onMouseEnter={(event) => {
                 if (!active) {
-                  event.currentTarget.style.background = '#F3F4F6'
-                  event.currentTarget.style.color = '#111827'
+                  event.currentTarget.style.background = 'var(--nav-hover)'
+                  event.currentTarget.style.color = 'var(--nav-hover-text)'
                 }
               }}
               onMouseLeave={(event) => {
@@ -155,7 +159,7 @@ function NavGroup({
               <Icon
                 className="h-[17px] w-[17px] shrink-0"
                 strokeWidth={1.65}
-                style={{ color: active ? '#ffffff' : INACTIVE }}
+                style={{ color: active ? ACTIVE_TEXT : INACTIVE }}
               />
               <span className="truncate">{labelText}</span>
             </Link>
@@ -171,9 +175,31 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { t } = useI18n()
   const pathname = usePathname()
   const router = useRouter()
-  const [collapsed, setCollapsed] = useState(false)
+  // Icons only unless this person has chosen to show the labels.
+  const [collapsed, setCollapsedState] = useState(true)
+  const setCollapsed = (next: boolean) => {
+    setCollapsedState(next)
+    localStorage.setItem('somgov-sidebar', next ? 'icons' : 'labels')
+  }
+  useEffect(() => {
+    if (localStorage.getItem('somgov-sidebar') === 'labels') setCollapsedState(false)
+  }, [])
+  const only = user ? ONLY_PAGE[user.role] : undefined
+  // A one-page officer who types another address is taken back to their page.
+  const offLimits = Boolean(only && pathname !== only && !pathname.startsWith(`${only}/`))
+  useEffect(() => {
+    if (offLimits && only) router.replace(only)
+  }, [offLimits, only, router])
   const [query, setQuery] = useState('')
-  const [darkUi, setDarkUi] = useState(false)
+  // Below lg the sidebar is hidden, so the same links open in a drawer
+  const [menuOpen, setMenuOpen] = useState(false)
+  useEffect(() => setMenuOpen(false), [pathname])
+  const { dark, toggle: toggleTheme } = useTheme()
+  // Dark colours apply to the signed-in console, not to the public pages
+  useEffect(() => {
+    document.documentElement.classList.add('console')
+    return () => document.documentElement.classList.remove('console')
+  }, [])
   const immersiveLive = pathname === '/live'
 
   useEffect(() => {
@@ -182,14 +208,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     if (user?.role === 'PUBLIC') router.replace('/')
   }, [ready, user, router])
 
-  useEffect(() => {
-    const saved = localStorage.getItem('somgov-console-theme')
-    if (saved === 'dark') setDarkUi(true)
-  }, [])
-
   // Live camera needs max viewport — collapse the rail while on /live
   useEffect(() => {
-    if (immersiveLive) setCollapsed(true)
+    if (immersiveLive) setCollapsedState(true)
   }, [immersiveLive])
 
   const groups = useMemo(() => {
@@ -212,7 +233,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  if (!user || user.role === 'PUBLIC') {
+  const searchItems = [
+    ...groups.overview.map((link) => ({ ...link, section: 'Overview' })),
+    ...groups.operations.map((link) => ({ ...link, section: 'Operations' })),
+    ...groups.government.map((link) => ({ ...link, section: 'Government' })),
+  ].map((link) => ({ href: link.href, icon: link.icon, section: link.section, label: t(link.key) }))
+
+  if (!user || user.role === 'PUBLIC' || offLimits) {
     return <div className="min-h-screen" style={{ background: MAIN_BG }} />
   }
 
@@ -225,21 +252,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   const sideWidth = collapsed ? RAIL_W : SIDE_W
 
-  function toggleTheme() {
-    setDarkUi((prev) => {
-      const next = !prev
-      localStorage.setItem('somgov-console-theme', next ? 'dark' : 'light')
-      return next
-    })
-  }
-
   function onSearch(event: React.FormEvent) {
     event.preventDefault()
     const q = query.trim().toLowerCase()
     if (!q) return
     if (q.includes('vehicle') || q.includes('plate')) router.push('/vehicles')
     else if (q.includes('tax')) router.push('/tax')
-    else if (q.includes('demo traffic') || q.includes('metadrive') || q.includes('demotrafic')) router.push('/demo-traffic')
     else if (q.includes('traffic') || q.includes('map')) router.push('/traffic')
     else     if (q.includes('live') || q.includes('scan')) router.push('/live')
     else if (q.includes('camera') || q.includes('cctv')) router.push('/cameras')
@@ -250,7 +268,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="login-panel min-h-screen text-[#111827]" data-theme="light" style={{ background: MAIN_BG }}>
+    <div className="min-h-screen text-[#111827]" style={{ background: MAIN_BG }}>
       <aside
         className="fixed inset-y-0 left-0 z-30 hidden overflow-hidden border-r border-[#E5E7EB] bg-white lg:flex lg:flex-col"
         style={{ width: sideWidth, transition: 'width 180ms ease' }}
@@ -261,8 +279,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
           style={{ minWidth: sideWidth }}
         >
           <span
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[12px] font-bold text-white"
-            style={{ background: ACTIVE }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[12px] font-bold"
+            style={{ background: ACTIVE, color: ACTIVE_TEXT }}
           >
             SG
           </span>
@@ -287,9 +305,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ) : null}
         </div>
 
-        <nav
-          className={`sidebar-scroll flex-1 overflow-y-auto pb-3 pt-1 ${collapsed ? 'px-2' : 'px-2.5'}`}
-          style={{ minWidth: sideWidth }}
+        <SidebarSearch
+          items={only ? [] : searchItems}
+          collapsed={collapsed}
+          width={sideWidth}
+          // Opening for a search is temporary: the saved icons/labels choice is untouched
+          onExpand={() => setCollapsedState(false)}
+          onDone={() => {
+            if (immersiveLive || localStorage.getItem('somgov-sidebar') !== 'labels') setCollapsedState(true)
+          }}
         >
           {collapsed ? (
             <div className="mb-3 flex justify-center">
@@ -307,7 +331,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <NavGroup label="Overview" items={groups.overview} pathname={pathname} t={t} collapsed={collapsed} />
           <NavGroup label="Operations" items={groups.operations} pathname={pathname} t={t} collapsed={collapsed} />
           <NavGroup label="Government" items={groups.government} pathname={pathname} t={t} collapsed={collapsed} />
-        </nav>
+        </SidebarSearch>
 
         <div
           className={`mt-auto shrink-0 border-t border-[#E5E7EB] py-3 ${collapsed ? 'px-2' : 'px-3'}`}
@@ -357,6 +381,36 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
+      {immersiveLive ? (
+        <button
+          type="button"
+          onClick={() => setMenuOpen(true)}
+          className="fixed left-3 top-12 z-30 flex h-10 w-10 items-center justify-center rounded-full bg-black/70 text-white lg:hidden"
+          aria-label="Open menu"
+        >
+          <Menu className="h-5 w-5" strokeWidth={1.75} />
+        </button>
+      ) : null}
+
+      {menuOpen ? (
+        <div className="fixed inset-0 z-40 lg:hidden" onKeyDown={(event) => event.key === 'Escape' && setMenuOpen(false)}>
+          <button type="button" className="absolute inset-0 bg-black/50" onClick={() => setMenuOpen(false)} aria-label="Close menu" />
+          <aside className="absolute inset-y-0 left-0 flex w-[260px] max-w-[85vw] flex-col border-r border-[#E5E7EB] bg-white">
+            <div className="flex h-14 shrink-0 items-center justify-between px-3">
+              <span className="text-[13.5px] font-semibold text-[#111827]">SOMGOV</span>
+              <button type="button" autoFocus onClick={() => setMenuOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-full text-[#6b7280] hover:bg-[#F3F4F6]" aria-label="Close menu">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-4" onClick={() => setMenuOpen(false)}>
+              <NavGroup label="Overview" items={groups.overview} pathname={pathname} t={t} collapsed={false} />
+              <NavGroup label="Operations" items={groups.operations} pathname={pathname} t={t} collapsed={false} />
+              <NavGroup label="Government" items={groups.government} pathname={pathname} t={t} collapsed={false} />
+            </nav>
+          </aside>
+        </div>
+      ) : null}
+
       <div
         className={`transition-[padding] duration-200 ${
           immersiveLive ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
@@ -366,15 +420,24 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {!immersiveLive ? (
             <header className="sticky top-0 z-20 border-b border-[#E5E7EB] bg-white">
               <div className="flex h-14 items-center gap-3 px-4 md:px-5">
-                <Link
-                  href="/"
-                  className="inline-flex shrink-0 items-center gap-1 text-[13px] font-medium text-[#111827] transition hover:opacity-70"
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen(true)}
+                  className="-ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#111827] hover:bg-[#F3F4F6] lg:hidden"
+                  aria-label="Open menu"
+                  aria-expanded={menuOpen}
                 >
-                  Home
-                  <ArrowUpRight className="h-3.5 w-3.5 text-[#9ca3af]" strokeWidth={1.75} />
+                  <Menu className="h-5 w-5" strokeWidth={1.75} />
+                </button>
+                <Link
+                  href={only ?? (hasPermission(user.role, 'report:read') ? '/command' : '/')}
+                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-[13px] font-semibold text-[#111827] transition hover:bg-[#F3F4F6]"
+                >
+                  <LayoutDashboard className="h-4 w-4 text-[#6b7280]" strokeWidth={1.75} />
+                  Dashboard
                 </Link>
 
-                <form onSubmit={onSearch} className="relative mx-auto hidden min-w-0 w-full max-w-[420px] flex-1 md:block">
+                <form onSubmit={onSearch} hidden={Boolean(only)} className={only ? 'hidden' : "relative mx-auto hidden min-w-0 w-full max-w-[420px] flex-1 md:block lg:hidden"}>
                   <Search
                     className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9ca3af]"
                     strokeWidth={1.65}
@@ -394,20 +457,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <div className="ml-auto flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={toggleTheme}
+                    onClick={(event) => toggleTheme(event)}
                     className="flex h-9 w-9 items-center justify-center rounded-full text-[#6b7280] transition hover:bg-[#F3F4F6] hover:text-[#111827]"
-                    aria-label={darkUi ? 'Switch to light mode' : 'Switch to dark mode'}
-                    title={darkUi ? 'Light' : 'Dark'}
+                    aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+                    title={dark ? 'Light mode' : 'Dark mode'}
                   >
-                    {darkUi ? <Moon className="h-[18px] w-[18px]" strokeWidth={1.65} /> : <Sun className="h-[18px] w-[18px]" strokeWidth={1.65} />}
+                    <span key={String(dark)} className="theme-icon">
+                      {dark ? <Sun className="h-[18px] w-[18px]" strokeWidth={1.65} /> : <Moon className="h-[18px] w-[18px]" strokeWidth={1.65} />}
+                    </span>
                   </button>
 
-                  <span
-                    className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-[#E5E7EB] text-[11px] font-semibold text-[#111827]"
-                    title={user.name}
-                  >
-                    {initials || 'U'}
-                  </span>
+                  <UserMenu user={user} onlyPage={only} onLogout={logout} />
                 </div>
               </div>
             </header>

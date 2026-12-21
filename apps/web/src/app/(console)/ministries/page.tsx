@@ -33,6 +33,7 @@ import ReactMarkdown from 'react-markdown'
 import { FancySelect } from '@somgov/ui'
 import { useApi } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
+import { TableSkeletonRows, type SkeletonColumn } from '@/components/skeletons'
 
 type MinistryRow = {
   id: string
@@ -93,10 +94,10 @@ function StatCard({
 }) {
   const tones = {
     white: 'bg-white border-[#e2e8f0] text-[#0f172a]',
-    green: 'bg-[#f0fdf4] border-[#dcfce7] text-[#15803d]',
-    amber: 'bg-[#fffbeb] border-[#fef3c7] text-[#b45309]',
-    blue: 'bg-[#eff6ff] border-[#dbeafe] text-[#1d4ed8]',
-    rose: 'bg-[#fff1f2] border-[#ffe4e6] text-[#e11d48]',
+    green: 'bg-white border-[#e5e5e5] text-[#15803d]',
+    amber: 'bg-white border-[#e5e5e5] text-[#b45309]',
+    blue: 'bg-white border-[#e5e5e5] text-[#0a0a0a]',
+    rose: 'bg-white border-[#e5e5e5] text-[#e11d48]',
   }
   return (
     <article className={`rounded-2xl border p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${tones[tone]}`}>
@@ -408,13 +409,18 @@ function MinistryChat({
 
       <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-y-auto">
         {historyLoading ? (
-          <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-4 py-10">
-            <div className="flex items-center gap-1.5 text-[#8e8e8e]">
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8e8e8e]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8e8e8e] [animation-delay:120ms]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8e8e8e] [animation-delay:240ms]" />
-            </div>
-            <p className="mt-3 text-sm text-[#8e8e8e]">Loading conversation…</p>
+          // Question on the right, answer on the left, like the conversation itself
+          <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-10" aria-busy="true" aria-label="Loading conversation">
+            {[0, 1].map((i) => (
+              <div key={i} className="space-y-5">
+                <div className="skeleton ml-auto h-11 w-1/2 !rounded-3xl" />
+                <div className="space-y-2.5">
+                  <div className="skeleton h-3.5 w-11/12" />
+                  <div className="skeleton h-3.5 w-4/5" />
+                  <div className="skeleton h-3.5 w-2/3" />
+                </div>
+              </div>
+            ))}
           </div>
         ) : empty ? (
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-4 py-10">
@@ -658,6 +664,16 @@ function Composer({
   )
 }
 
+const SKELETON_COLUMNS: SkeletonColumn[] = [
+  { label: 'Ministry', kind: 'media' },
+  { label: 'Documents', kind: 'text' },
+  { label: 'Chunks', kind: 'text' },
+  { label: 'Queries', kind: 'text' },
+  { label: 'Satisfaction', kind: 'text' },
+  { label: 'Status', kind: 'status' },
+  { label: 'Actions', kind: 'actions', actions: 2 },
+]
+
 export default function MinistriesPage() {
   const { api } = useApi()
   const { t } = useI18n()
@@ -777,11 +793,7 @@ export default function MinistriesPage() {
                 </tr>
               ))}
               {list.isLoading ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-[#94a3b8]">
-                    Loading ministries…
-                  </td>
-                </tr>
+                <TableSkeletonRows columns={SKELETON_COLUMNS} />
               ) : !list.data?.ministries?.length ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-12 text-center text-[#94a3b8]">

@@ -1308,7 +1308,7 @@ export default function TrafficSim({
 
   if (!webgl) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#0b1220] text-sm text-white/60">
+      <div className="flex h-full items-center justify-center bg-[#141414] text-sm text-white/60">
         WebGL unavailable — switch to 2D map
       </div>
     )

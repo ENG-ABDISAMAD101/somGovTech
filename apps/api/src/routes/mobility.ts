@@ -339,6 +339,35 @@ export async function registerMobility(app: FastifyInstance) {
     return { id, ...pub({ _id: id, ...body }) }
   })
 
+  /** Every registry vehicle whose tax is due. Registry records, not camera sightings. */
+  app.get('/checkpoints/:id/tax-due', { preHandler: requirePermission('checkpoint:operate') }, async (req) => {
+    const id = (req.params as { id: string }).id
+    assertScope(req.authUser!, { checkpointId: id })
+    // Only vehicles with an assessment can be due, so start from the assessments
+    const vehicleIds = await app.db.collection('taxAssessments').distinct('vehicleId')
+    const vehicles = await app.db
+      .collection('vehicles')
+      .find({ _id: { $in: vehicleIds as any[] } })
+      .limit(500)
+      .toArray()
+    const registry = await presentVehiclesLive(
+      app.db,
+      vehicles.map((vehicle) => String(vehicle.plate?.normalized || vehicle.plate?.raw || '')),
+      req.authUser!,
+    )
+    const due = [...registry.values()]
+      .filter((vehicle) => vehicle.taxStatus === 'RED')
+      .map((vehicle) => ({
+        id: String(vehicle.id),
+        plate: (vehicle.plate as { raw?: string; normalized?: string })?.raw ?? (vehicle.plate as { normalized?: string })?.normalized ?? '',
+        category: (vehicle.category as string | undefined) ?? null,
+        color: (vehicle.color as string | null) ?? null,
+        ownerName: (vehicle.owner as { name?: string } | undefined)?.name ?? null,
+      }))
+      .sort((a, b) => a.plate.localeCompare(b.plate))
+    return { vehicles: due }
+  })
+
   app.get('/checkpoints/:id/workspace', { preHandler: requirePermission('checkpoint:operate') }, async (req) => {
     const id = (req.params as { id: string }).id
     assertScope(req.authUser!, { checkpointId: id })
@@ -555,22 +584,27 @@ export async function registerMobility(app: FastifyInstance) {
   })
 
   /** Live cam guide crop → CV service (OpenCV glare/shadow/far plate OCR). Never invents plates. */
-  app.post('/live/plate-ocr', { preHandler: requirePermission('camera:view') }, async (req) => {
+  app.post('/live/plate-ocr', { preHandler: requirePermission('camera:view', { cacheUserMs: 5_000 }) }, async (req) => {
     let frame: Buffer | null = null
     let filename = 'live-frame.jpg'
+    // 'crop' = the browser already located the plate, so only the characters need reading
+    let crop = false
     for await (const part of req.parts()) {
-      if (part.type === 'file' && (part.fieldname === 'frame' || part.fieldname === 'file')) {
+      if (part.type === 'field' && part.fieldname === 'mode') crop = part.value === 'crop'
+      else if (part.type === 'file' && (part.fieldname === 'frame' || part.fieldname === 'file')) {
         frame = await part.toBuffer()
         filename = part.filename || filename
       }
     }
     if (!frame?.length) throw new HttpError(400, 'frame image required', 'VALIDATION')
 
-    const cvUrl = (process.env.CV_SERVICE_URL || 'http://localhost:8000').replace(/\/$/, '')
+    // LIVE_CV_URL lets a second plate service serve the live camera without editing .env
+    const cvUrl = (process.env.LIVE_CV_URL || process.env.CV_SERVICE_URL || 'http://localhost:8000').replace(/\/$/, '')
     const token = String(process.env.CV_INGEST_TOKEN || 'dev-cv-ingest-token').trim()
     const form = new FormData()
     form.append('file', new Blob([new Uint8Array(frame)], { type: 'image/jpeg' }), filename)
     form.append('camera_id', 'live-cam')
+    if (crop) form.append('mode', 'crop')
 
     let cv: {
       found?: boolean
@@ -692,6 +726,8 @@ export async function registerMobility(app: FastifyInstance) {
       if (row.taxStatus !== 'RED' || !row.found || !row.vehicle) continue
       const key = row.plate.toUpperCase().replace(/[^A-Z0-9]/g, '')
       if (!key || redPlates.has(key) || taxAlertOnCooldown(key)) continue
+      // Crop reads are quick and frequent; only a near-certain one may message an owner
+      if (crop && row.ocrConfidence < 0.9) continue
       redPlates.add(key)
       const category = String((row.vehicle as { category?: string }).category || 'car')
       void ingestDetection(
@@ -711,19 +747,22 @@ export async function registerMobility(app: FastifyInstance) {
       })
     }
 
-    await audit(req, {
-      action: 'live:plate-ocr',
-      resource: 'live',
-      resourceId: null,
-      meta: {
-        plate: primary?.plate || plate || null,
-        found: Boolean(primary?.found),
-        locks: detections.length,
-        matched: detections.filter((d) => d.found).length,
-        taxDueQueued: [...redPlates],
-        source: 'live',
-      },
-    })
+    // The audit insert must not add a database round trip to every live read. audit() never throws.
+    if (!crop || detections.length) {
+      void audit(req, {
+        action: 'live:plate-ocr',
+        resource: 'live',
+        resourceId: null,
+        meta: {
+          plate: primary?.plate || plate || null,
+          found: Boolean(primary?.found),
+          locks: detections.length,
+          matched: detections.filter((d) => d.found).length,
+          taxDueQueued: [...redPlates],
+          source: 'live',
+        },
+      })
+    }
 
     return {
       found: detections.some((d) => d.found) || Boolean(primary?.found),

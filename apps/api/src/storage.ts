@@ -8,9 +8,11 @@ import {
   CompleteMultipartUploadCommand,
   CreateBucketCommand,
   CreateMultipartUploadCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
   UploadPartCommand,
@@ -45,6 +47,8 @@ export interface ObjectStorage {
   /** Stream object bytes; honors optional inclusive Range without loading the full file into RAM. */
   openRange(key: string, range?: ByteRange | null): Promise<ObjectRangeResult>
   head(key: string): Promise<{ size: number; contentType?: string } | null>
+  /** List object keys under a prefix (recursive). Keys use '/' separators. */
+  list(prefix: string): Promise<Array<{ key: string; size: number }>>
   delete?(key: string): Promise<void>
   usage(): Promise<{ objects: number; bytes: number }>
   createMultipart(key: string, contentType: string): Promise<MultipartSession>
@@ -126,6 +130,19 @@ function local(root: string): ObjectStorage {
     },
     async get(key) {
       return readFile(path.join(root, key))
+    },
+    async list(prefix) {
+      const out: Array<{ key: string; size: number }> = []
+      const walk = async (dir: string, rel: string) => {
+        const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+        for (const entry of entries) {
+          const childRel = rel ? `${rel}/${entry.name}` : entry.name
+          if (entry.isDirectory()) await walk(path.join(dir, entry.name), childRel)
+          else if (entry.isFile() && childRel.startsWith(prefix)) out.push({ key: childRel, size: (await stat(path.join(dir, entry.name))).size })
+        }
+      }
+      await walk(root, '')
+      return out
     },
     async openRange(key, range) {
       const full = path.join(root, key)
@@ -225,6 +242,19 @@ function s3Storage(client: S3Client, bucket: string): ObjectStorage {
     async put(key, body, contentType) {
       await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }))
     },
+    async delete(key) {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
+    },
+    async list(prefix) {
+      const out: Array<{ key: string; size: number }> = []
+      let token: string | undefined
+      do {
+        const res = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }))
+        for (const obj of res.Contents ?? []) if (obj.Key) out.push({ key: obj.Key, size: obj.Size ?? 0 })
+        token = res.IsTruncated ? res.NextContinuationToken : undefined
+      } while (token)
+      return out
+    },
     async get(key) {
       const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
       const bytes = await res.Body?.transformToByteArray()
@@ -276,7 +306,7 @@ function s3Storage(client: S3Client, bucket: string): ObjectStorage {
       if (!res.UploadId) throw new Error('Failed to create multipart upload')
       return { uploadId: res.UploadId, key, contentType, mode: 's3' }
     },
-    async presignUploadPart(session, partNumber, expiresSec = 3600) {
+    async presignUploadPart(session, partNumber, expiresSec = 24 * 3600) {
       const cmd = new UploadPartCommand({
         Bucket: bucket,
         Key: session.key,
@@ -340,6 +370,11 @@ function s3Storage(client: S3Client, bucket: string): ObjectStorage {
       return getSignedUrl(client, cmd, { expiresIn: expiresSec })
     },
   }
+}
+
+/** Files on this machine's disk. The vision worker writes copies here, which are far quicker to serve. */
+export function createDiskCache(): ObjectStorage {
+  return local(path.join(repoRoot(), 'data', 'object-store'))
 }
 
 export async function createStorage(): Promise<ObjectStorage> {

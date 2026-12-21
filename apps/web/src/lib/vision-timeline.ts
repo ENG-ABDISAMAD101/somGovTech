@@ -483,7 +483,11 @@ function lerpSample(
  * Never before first observation, never after last (+ tiny clock hold),
  * never across large/incoherent gaps (no empty-road ghosts / ID-switch attach).
  */
-export function sampleTrackAtTime(track: VisionTrack, t: number): SampledFrame | null {
+export function sampleTrackAtTime(
+  track: VisionTrack,
+  t: number,
+  maxGapSec = INTERP_MAX_GAP_SEC,
+): SampledFrame | null {
   const frames = track?.frames
   if (!frames?.length || !Number.isFinite(t)) return null
 
@@ -540,7 +544,7 @@ export function sampleTrackAtTime(track: VisionTrack, t: number): SampledFrame |
   }
 
   // Same-track lerp only inside one sample period. Larger holes → hide (no fabricate).
-  if (gap > 0 && gap <= INTERP_MAX_GAP_SEC) {
+  if (gap > 0 && gap <= maxGapSec) {
     return lerpSample(t, prevSample, nextSample, gap)
   }
 

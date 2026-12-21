@@ -599,16 +599,17 @@ def _ocr_rapid_detect(image: Any) -> list[tuple[str, float, tuple[int, int, int,
     import threading
     import numpy as np
 
-    lock = getattr(_ocr_rapid, "_lock", None)
+    # Its own engine and lock, so a quick crop read never waits behind a whole-frame search
+    lock = getattr(_ocr_rapid_detect, "_lock", None)
     if lock is None:
-        lock = threading.Lock()
-        _ocr_rapid._lock = lock  # type: ignore[attr-defined]
+        lock = _ocr_rapid_detect._lock = threading.Lock()  # type: ignore[attr-defined]
 
     with lock:
-        engine = getattr(_ocr_rapid, "_engine", None)
+        engine = getattr(_ocr_rapid_detect, "_engine", None)
         if engine is None:
-            engine = RapidOCR()
-            _ocr_rapid._engine = engine  # type: ignore[attr-defined]
+            # The default enlarges a 640x360 frame to 1308x736; capping at 640 is about 3x faster
+            engine = RapidOCR(det_limit_type="max", det_limit_side_len=640)
+            _ocr_rapid_detect._engine = engine  # type: ignore[attr-defined]
 
         bgr = image if len(image.shape) == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
         try:
@@ -656,6 +657,29 @@ def _read_roi_plate(crop: Any) -> tuple[str, float] | None:
         texts = texts + more
         picked = _pick_plate(texts) if texts else None
     return picked
+
+
+def read_plate_crop(image: Any) -> tuple[list[PlateDetection], dict[str, Any]]:
+    """Recognition only, for a crop the caller already located (tens of ms, no text detector)."""
+    debug: dict[str, Any] = {"opencv": True, "mode": "crop", "engine": "rapidocr"}
+    reject = _reject_face_or_blank(image)
+    if reject:
+        debug["rejected"] = reject
+        return [], debug
+
+    # Cheapest first: the crop as sent, then the bright panel, then below any header strip
+    seen: list[tuple[str, float]] = []
+    picked = None
+    for build in (lambda: image, lambda: _find_screen_roi(image), lambda: _crop_number_band(_find_screen_roi(image))):
+        seen += _ocr_rapid([("crop", build())], early_exit=True)
+        picked = _pick_plate(seen) if seen else None
+        if picked:
+            break
+    debug["raw"] = " | ".join(t[0] for t in seen[:6])[:200]
+    if not picked:
+        return [], debug
+    plate, conf = picked
+    return [PlateDetection(plate=plate, ocr_confidence=conf, bbox={"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, note="crop")], debug
 
 
 def read_plates_multi(image: Any, fast: bool = True) -> tuple[list[PlateDetection], dict[str, Any]]:
@@ -824,7 +848,7 @@ def read_plate_from_path(path: Path, fast: bool = True) -> PlateRead:
     )
 
 
-def read_plates_from_path(path: Path, fast: bool = True) -> tuple[list[PlateDetection], dict[str, Any]]:
+def read_plates_from_path(path: Path, fast: bool = True, crop: bool = False) -> tuple[list[PlateDetection], dict[str, Any]]:
     """Public multi-car entry used by the CV HTTP server."""
     try:
         import cv2  # noqa: F401
@@ -834,4 +858,4 @@ def read_plates_from_path(path: Path, fast: bool = True) -> tuple[list[PlateDete
     image = _load_image(path)
     if image is None:
         return [], {"opencv": True, "note": "Could not decode frame"}
-    return read_plates_multi(image, fast=fast)
+    return read_plate_crop(image) if crop else read_plates_multi(image, fast=fast)

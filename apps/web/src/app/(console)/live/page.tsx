@@ -1,409 +1,186 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  Camera,
-  Loader2,
-  RefreshCw,
-  ScanLine,
-  VideoOff,
-} from 'lucide-react'
-import { toast } from 'sonner'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Camera, RefreshCw, ScanLine, VideoOff } from 'lucide-react'
 import { VEHICLE_CATEGORY_LABELS } from '@somgov/shared'
 import { useApi } from '@/lib/auth'
+import { iou, type Box, type Template } from '@/lib/plate-tracker'
+import type { WorkerRequest, WorkerResponse } from '@/lib/plate-worker'
+
+type TaxStatus = 'GREEN' | 'RED' | 'GRAY'
 
 type LookupVehicle = {
-  id: string
-  plate?: { raw?: string; normalized?: string }
   category?: string
   color?: string | null
   district?: string
-  taxStatus?: 'GREEN' | 'RED' | 'GRAY'
-  hasImage?: boolean
-  owner?: { name?: string; phone?: string | null } | null
-  status?: string
+  taxStatus?: TaxStatus
 }
 
-type BBox = { x: number; y: number; w: number; h: number }
-
-type CvDetection = {
-  plate: string
-  ocrConfidence: number
-  bbox: BBox
-  note?: string
-  found?: boolean
-  vehicle?: LookupVehicle | null
-  taxStatus?: 'GREEN' | 'RED' | 'GRAY' | null
+type PlateResponse = {
+  detections?: Array<{
+    plate?: string
+    ocrConfidence?: number
+    bbox?: Box
+    vehicle?: LookupVehicle | null
+    taxStatus?: TaxStatus | null
+  }>
 }
 
-type TrackLock = {
-  id: string
-  plate: string
-  bbox: BBox
-  confidence: number
-  lastSeen: number
+type Read = { count: number; conf: number; vehicle: LookupVehicle | null }
+
+type Track = {
+  id: number
+  /** Position in the small analysis frame. */
+  box: Box
+  /** Smoothed position that is drawn. */
+  shown: Box
+  vx: number
+  vy: number
+  template: Template
+  age: number
+  misses: number
+  reads: Map<string, Read>
+  plate: string | null
+  locked: boolean
   vehicle: LookupVehicle | null
-  found: boolean
-  lookingUp: boolean
-  cropUrl: string | null
+  failedReads: number
+  nextReadAt: number
+  bornAt: number
 }
 
-const SCAN_INTERVAL_MS = 380
-const UPLOAD_JPEG_QUALITY = 0.55
-const UPLOAD_MAX_EDGE = 560
-const TRACK_TTL_MS = 2600
-const MISS_COOLDOWN_MS = 6_000
-const HIGH_CONF_CONFIRM = 0.55
-const VOTE_WINDOW_MS = 1800
-const AUTO_CONFIRM_VOTES = 1
+type LastRead = { plate: string; detail: string; tone: string; crop: string | null; ms: number }
 
-function categoryLabel(value?: string) {
-  if (!value) return 'Vehicle'
-  return VEHICLE_CATEGORY_LABELS[value as keyof typeof VEHICLE_CATEGORY_LABELS] ?? value
-}
+const WORK_WIDTH = 480
+const LOCATE_EVERY = 3
+const MAX_MISSES = 10
+const MAX_DIFF = 30
+const MIN_TEXTURE = 12
+const REVERIFY_MS = 4000
+const FULL_SCAN_AFTER_MS = 4000
 
-function taxTone(status?: string): 'green' | 'red' | 'gray' {
-  if (status === 'GREEN') return 'green'
-  if (status === 'RED') return 'red'
-  return 'gray'
-}
+const TONES = { GREEN: '#34d399', RED: '#fb7185', GRAY: '#cbd5e1', unknown: '#7dd3fc' }
 
-function taxLabel(status?: string) {
-  if (status === 'GREEN') return 'TAX PAID'
-  if (status === 'RED') return 'TAX DUE'
-  return 'TAX UNKNOWN'
-}
-
-function normalizePlateCandidate(raw: string) {
-  return raw
-    .toUpperCase()
-    .replace(/[|İ]/g, 'I')
-    .replace(/[€£$]/g, 'E')
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 12)
-}
-
-function charRuns(plate: string) {
-  if (!plate) return [] as string[]
-  const runs = [plate[0]]
-  for (let i = 1; i < plate.length; i++) {
-    const prev = runs[runs.length - 1]
-    const same = /[A-Z]/.test(plate[i]) === /[A-Z]/.test(prev[prev.length - 1])
-    if (same) runs[runs.length - 1] += plate[i]
-    else runs.push(plate[i])
-  }
-  return runs
-}
-
-function looksLikeRealPlate(plate: string) {
-  if (plate.length < 5 || plate.length > 10) return false
-  if (/(.)\1{3,}/.test(plate)) return false
-  const letters = (plate.match(/[A-Z]/g) || []).length
-  const digits = (plate.match(/\d/g) || []).length
-  if (letters < 1 || digits < 2) return false
-  if (/^[A-Z]{1,4}\d{2,6}[A-Z]{0,2}$/.test(plate)) return true
-  if (/^\d{2,6}[A-Z]{1,4}$/.test(plate)) return true
-  if (/^[A-Z]\d[A-Z]\d{2,4}$/.test(plate)) return true
-  const runs = charRuns(plate)
-  if (runs.length > 4) return false
-  const letterRuns = runs.filter((r) => /[A-Z]/.test(r[0])).length
-  const digitRuns = runs.filter((r) => /\d/.test(r[0])).length
-  if (letterRuns > 2 || digitRuns > 2) return false
-  return false
-}
-
-function isStructuredPlate(plate: string) {
-  return (
-    /^[A-Z]{1,4}\d{2,6}[A-Z]{0,2}$/.test(plate) ||
-    /^\d{2,6}[A-Z]{1,4}$/.test(plate) ||
-    /^[A-Z]\d[A-Z]\d{2,4}$/.test(plate)
-  )
-}
-
-function platesRelated(a: string, b: string) {
-  if (!a || !b) return false
-  if (a === b) return true
-  if (a.includes(b) || b.includes(a)) return Math.abs(a.length - b.length) <= 2
-  if (Math.abs(a.length - b.length) > 2) return false
-  let miss = 0
-  const max = Math.max(a.length, b.length)
-  const min = Math.min(a.length, b.length)
-  for (let i = 0; i < min; i++) {
-    if (a[i] !== b[i]) miss += 1
-    if (miss > 1) return false
-  }
-  return miss + (max - min) <= 1
-}
-
-function preferFullerPlate(a: string, b: string) {
-  if (a.includes(b) && a.length > b.length) return a
-  if (b.includes(a) && b.length > a.length) return b
-  const letters = (p: string) => (p.match(/[A-Z]/g) || []).length
-  if (letters(a) !== letters(b)) return letters(a) > letters(b) ? a : b
-  return a.length >= b.length ? a : b
-}
-
-function iou(a: BBox, b: BBox) {
-  const ax2 = a.x + a.w
-  const ay2 = a.y + a.h
-  const bx2 = b.x + b.w
-  const by2 = b.y + b.h
-  const ix1 = Math.max(a.x, b.x)
-  const iy1 = Math.max(a.y, b.y)
-  const ix2 = Math.min(ax2, bx2)
-  const iy2 = Math.min(ay2, by2)
-  const iw = Math.max(0, ix2 - ix1)
-  const ih = Math.max(0, iy2 - iy1)
-  const inter = iw * ih
-  if (inter <= 0) return 0
-  return inter / (a.w * a.h + b.w * b.h - inter)
-}
-
-function smoothBbox(prev: BBox, next: BBox, alpha = 0.55): BBox {
+function describe(vehicle: LookupVehicle | null) {
+  if (!vehicle) return { text: 'Not registered', tone: TONES.GRAY }
+  const tax = vehicle.taxStatus === 'GREEN' ? 'TAX PAID' : vehicle.taxStatus === 'RED' ? 'TAX DUE' : 'TAX UNKNOWN'
+  const category = VEHICLE_CATEGORY_LABELS[vehicle.category as keyof typeof VEHICLE_CATEGORY_LABELS] ?? vehicle.category
   return {
-    x: prev.x * (1 - alpha) + next.x * alpha,
-    y: prev.y * (1 - alpha) + next.y * alpha,
-    w: prev.w * (1 - alpha) + next.w * alpha,
-    h: prev.h * (1 - alpha) + next.h * alpha,
+    text: [tax, category, vehicle.color].filter(Boolean).join(' · '),
+    tone: TONES[vehicle.taxStatus ?? 'GRAY'],
   }
 }
 
-function formatPlateDisplay(plate: string) {
-  // Soft spacing for HUD readability (MGD4821 → MGD 4821, M3L91 stays)
-  if (/^[A-Z]{2,4}\d{3,6}$/.test(plate)) {
-    const letters = plate.match(/^[A-Z]+/)?.[0] || ''
-    return `${letters} ${plate.slice(letters.length)}`
-  }
-  return plate
-}
-
-function isPlayAbort(err: unknown) {
-  if (!err || typeof err !== 'object') return false
-  const name = 'name' in err ? String((err as { name?: string }).name) : ''
-  const message = 'message' in err ? String((err as { message?: string }).message) : ''
-  return name === 'AbortError' || /interrupted by a new load request/i.test(message)
-}
-
-function prepareFullFrame(source: HTMLCanvasElement) {
-  const longEdge = Math.max(source.width, source.height, 1)
-  const scale = Math.min(1, UPLOAD_MAX_EDGE / longEdge)
-  const out = document.createElement('canvas')
-  out.width = Math.max(1, Math.floor(source.width * scale))
-  out.height = Math.max(1, Math.floor(source.height * scale))
-  const ctx = out.getContext('2d')
-  if (!ctx) return source
-  ctx.imageSmoothingEnabled = true
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(source, 0, 0, out.width, out.height)
-  return out
-}
-
-function canvasToJpegBlob(canvas: HTMLCanvasElement, quality = 0.92): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (!blob) reject(new Error('Could not encode frame'))
-      else resolve(blob)
-    }, 'image/jpeg', quality)
+function toBlob(canvas: HTMLCanvasElement, quality: number) {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not encode frame'))), 'image/jpeg', quality)
   })
 }
 
-function cropPlatePreview(source: HTMLCanvasElement, bbox: BBox): string | null {
-  const pad = 0.08
-  const x = Math.max(0, Math.floor((bbox.x - pad * bbox.w) * source.width))
-  const y = Math.max(0, Math.floor((bbox.y - pad * bbox.h) * source.height))
-  const w = Math.min(source.width - x, Math.floor(bbox.w * (1 + pad * 2) * source.width))
-  const h = Math.min(source.height - y, Math.floor(bbox.h * (1 + pad * 2) * source.height))
-  if (w < 8 || h < 8) return null
-  const crop = document.createElement('canvas')
-  crop.width = Math.min(220, w)
-  crop.height = Math.max(28, Math.round((crop.width * h) / w))
-  const ctx = crop.getContext('2d')
-  if (!ctx) return null
-  ctx.drawImage(source, x, y, w, h, 0, 0, crop.width, crop.height)
-  try {
-    return crop.toDataURL('image/jpeg', 0.7)
-  } catch {
-    return null
-  }
-}
-
-type PlateVote = { plate: string; conf: number; at: number }
-
-function confirmPlateFromVotes(votes: PlateVote[]): { plate: string; conf: number } | null {
-  const now = Date.now()
-  const live = votes.filter((v) => now - v.at <= VOTE_WINDOW_MS)
-  if (!live.length) return null
-  const groups: { plate: string; conf: number; votes: number }[] = []
-  for (const read of live) {
-    const existing = groups.find((g) => platesRelated(g.plate, read.plate))
-    if (existing) {
-      existing.plate = preferFullerPlate(existing.plate, read.plate)
-      existing.conf = Math.max(existing.conf, read.conf)
-      existing.votes += 1
-    } else {
-      groups.push({ plate: read.plate, conf: read.conf, votes: 1 })
-    }
-  }
-  groups.sort((a, b) => b.votes - a.votes || b.conf - a.conf || b.plate.length - a.plate.length)
-  const top = groups[0]
-  if (!top || !looksLikeRealPlate(top.plate) || !isStructuredPlate(top.plate)) return null
-  if (top.votes >= AUTO_CONFIRM_VOTES) return top
-  if (top.votes >= 1 && top.conf >= HIGH_CONF_CONFIRM * 100 && /^[A-Z]{1,4}\d{2,6}[A-Z]{0,2}$/.test(top.plate)) {
-    return top
-  }
-  return null
-}
-
-function PlateHud({ track }: { track: TrackLock }) {
-  const tone = taxTone(track.vehicle?.taxStatus)
-  const border =
-    tone === 'green'
-      ? 'border-emerald-400 shadow-[0_0_0_1px_rgba(52,211,153,0.35),0_12px_40px_rgba(0,0,0,0.45)]'
-      : tone === 'red'
-        ? 'border-rose-400 shadow-[0_0_0_1px_rgba(251,113,133,0.4),0_12px_40px_rgba(0,0,0,0.45)]'
-        : 'border-sky-300/80 shadow-[0_0_0_1px_rgba(125,211,252,0.35),0_12px_40px_rgba(0,0,0,0.45)]'
-  const accent =
-    tone === 'green' ? 'text-emerald-300' : tone === 'red' ? 'text-rose-300' : 'text-sky-200'
-  const plateBox =
-    tone === 'green'
-      ? 'border-emerald-400/80'
-      : tone === 'red'
-        ? 'border-rose-400/80'
-        : 'border-sky-300/70'
-
-  // Anchor HUD above the plate bbox; clamp into viewport
-  const centerX = (track.bbox.x + track.bbox.w / 2) * 100
-  const topY = Math.max(4, track.bbox.y * 100 - 2)
-  const when = new Date(track.lastSeen)
-
+function Stat({ label, value, unit, good }: { label: string; value: number | string; unit: string; good: boolean }) {
   return (
-    <div
-      className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-full"
-      style={{ left: `${centerX}%`, top: `${topY}%` }}
-    >
-      <div
-        className={`flex min-w-[220px] max-w-[280px] overflow-hidden rounded-md border bg-black/55 backdrop-blur-md ${border}`}
-      >
-        <div className={`relative w-[42%] shrink-0 border-r ${plateBox} bg-black/40`}>
-          {track.cropUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={track.cropUrl} alt="" className="h-full min-h-[64px] w-full object-cover" />
-          ) : (
-            <div className="flex h-full min-h-[64px] items-center justify-center px-2 font-mono text-[13px] font-semibold tracking-[0.14em] text-white">
-              {formatPlateDisplay(track.plate)}
-            </div>
-          )}
-          <div className={`pointer-events-none absolute inset-0 ring-1 ring-inset ${plateBox}`} />
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 px-2.5 py-2">
-          <p className={`text-[9px] font-semibold uppercase tracking-[0.16em] ${accent}`}>
-            {track.lookingUp ? 'Looking up…' : track.found ? 'License plate detected' : 'Reading…'}
-          </p>
-          <p className="truncate font-mono text-[15px] font-semibold tracking-[0.12em] text-white">
-            {formatPlateDisplay(track.plate)}
-          </p>
-          {track.found && track.vehicle ? (
-            <>
-              <p className={`text-[10px] font-semibold uppercase tracking-[0.12em] ${accent}`}>
-                {taxLabel(track.vehicle.taxStatus)}
-                {tone === 'red' ? ' · alert sent' : ''}
-              </p>
-              <p className="truncate text-[10px] text-white/65">
-                {categoryLabel(track.vehicle.category)}
-                {track.vehicle.color ? ` · ${track.vehicle.color}` : ''}
-                {track.vehicle.district ? ` · ${track.vehicle.district}` : ''}
-              </p>
-            </>
-          ) : (
-            <p className="text-[10px] text-white/55">
-              {when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-            </p>
-          )}
-        </div>
-      </div>
-      {/* Leader line down to plate */}
-      <div className="mx-auto h-5 w-px bg-gradient-to-b from-white/70 to-transparent" />
-      {/* Plate lock rectangle */}
-      <div
-        className={`absolute left-1/2 top-full h-0 w-0 -translate-x-1/2`}
-        aria-hidden
-      />
+    <div className="min-w-[92px] rounded-xl border border-white/10 bg-black/70 px-3 py-2 backdrop-blur">
+      <p className="text-[9px] font-semibold uppercase tracking-[0.2em] text-white/50">{label}</p>
+      <p className={`font-mono text-[22px] font-bold leading-tight ${good ? 'text-emerald-300' : 'text-amber-300'}`}>
+        {value}
+        <span className="ml-1 text-[11px] font-medium text-white/50">{unit}</span>
+      </p>
     </div>
   )
 }
 
-function PlateLockBox({ track }: { track: TrackLock }) {
-  const tone = taxTone(track.vehicle?.taxStatus)
-  const ring =
-    tone === 'green'
-      ? 'border-emerald-400 shadow-[0_0_18px_rgba(52,211,153,0.45)]'
-      : tone === 'red'
-        ? 'border-rose-400 shadow-[0_0_18px_rgba(251,113,133,0.45)]'
-        : 'border-sky-300 shadow-[0_0_14px_rgba(125,211,252,0.35)]'
-  return (
-    <div
-      className={`pointer-events-none absolute z-10 rounded-sm border-2 ${ring} ${
-        tone === 'green' ? 'bg-emerald-400/10' : tone === 'red' ? 'bg-rose-400/10' : 'bg-sky-400/10'
-      }`}
-      style={{
-        left: `${track.bbox.x * 100}%`,
-        top: `${track.bbox.y * 100}%`,
-        width: `${track.bbox.w * 100}%`,
-        height: `${track.bbox.h * 100}%`,
-      }}
-    />
-  )
+function drawTrack(ctx: CanvasRenderingContext2D, track: Track, rect: Box, now: number) {
+  const tone = track.plate ? describe(track.vehicle).tone : TONES.unknown
+  // Corners start wide and close onto the plate
+  const lock = Math.min(1, (now - track.bornAt) / 220)
+  const grow = (1 - lock) * 22 + 4
+  const x = rect.x - grow
+  const y = rect.y - grow
+  const w = rect.w + grow * 2
+  const h = rect.h + grow * 2
+  const arm = Math.max(8, Math.min(w, h) * 0.34)
+
+  ctx.globalAlpha = track.plate ? 1 : 0.55
+  ctx.strokeStyle = tone
+  ctx.lineWidth = track.locked ? 3 : 2
+  ctx.beginPath()
+  for (const [cx, cy, sx, sy] of [
+    [x, y, 1, 1],
+    [x + w, y, -1, 1],
+    [x, y + h, 1, -1],
+    [x + w, y + h, -1, -1],
+  ]) {
+    ctx.moveTo(cx + arm * sx, cy)
+    ctx.lineTo(cx, cy)
+    ctx.lineTo(cx, cy + arm * sy)
+  }
+  ctx.stroke()
+
+  if (!track.locked) {
+    // Scan line while the plate is still being read
+    const t = (now % 700) / 700
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.moveTo(x + 3, y + h * t)
+    ctx.lineTo(x + w - 3, y + h * t)
+    ctx.stroke()
+  }
+  ctx.globalAlpha = 1
+  if (!track.plate) return
+
+  const detail = track.locked ? describe(track.vehicle).text : 'Checking…'
+  ctx.font = '700 18px ui-monospace, monospace'
+  const plateWidth = ctx.measureText(track.plate).width
+  ctx.font = '600 11px system-ui, sans-serif'
+  const width = Math.max(plateWidth, ctx.measureText(detail).width) + 20
+  const left = Math.max(4, Math.min(ctx.canvas.clientWidth - width - 4, x + w / 2 - width / 2))
+  const top = y - 50 > 4 ? y - 50 : y + h + 8
+  ctx.fillStyle = 'rgba(2,6,23,0.82)'
+  ctx.fillRect(left, top, width, 42)
+  ctx.fillStyle = tone
+  ctx.fillRect(left, top, 3, 42)
+  ctx.fillText(detail, left + 10, top + 34)
+  ctx.fillStyle = '#fff'
+  ctx.font = '700 18px ui-monospace, monospace'
+  ctx.fillText(track.plate, left + 10, top + 20)
 }
 
 export default function LiveCameraPage() {
   const { api } = useApi()
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const overlayRef = useRef<HTMLCanvasElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const startIdRef = useRef(0)
-  const scanFrameRef = useRef<(opts?: { quiet?: boolean }) => Promise<void>>(async () => undefined)
-  const busyRef = useRef(false)
-  const tracksRef = useRef<Map<string, TrackLock>>(new Map())
-  const votesByKeyRef = useRef<Map<string, PlateVote[]>>(new Map())
-  const missedPlatesRef = useRef<Map<string, number>>(new Map())
-  const abortRef = useRef<AbortController | null>(null)
-  const scanGenRef = useRef(0)
-  const pendingScanRef = useRef(false)
+  const tracksRef = useRef<Track[]>([])
+  const scanningRef = useRef(true)
 
   const [ready, setReady] = useState(false)
   const [cameraError, setCameraError] = useState<string | null>(null)
-  const [scanning, setScanning] = useState(false)
-  const [autoScan, setAutoScan] = useState(true)
+  const [scanning, setScanning] = useState(true)
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
-  const [tracks, setTracks] = useState<TrackLock[]>([])
-  const [statusHint, setStatusHint] = useState('watching…')
-  const [locationLabel, setLocationLabel] = useState('Mogadishu')
+  const [last, setLast] = useState<LastRead | null>(null)
+  const [stats, setStats] = useState({ cameraFps: 0, fps: 0, trackMs: 0, readMs: 0, size: '' })
+  // A token refresh gives a new `api`; the camera loop must not restart because of it
+  const apiRef = useRef(api)
+  apiRef.current = api
+  const [serviceError, setServiceError] = useState<string | null>(null)
 
-  const publishTracks = useCallback(() => {
-    const now = Date.now()
-    for (const [key, track] of tracksRef.current) {
-      if (now - track.lastSeen > TRACK_TTL_MS) tracksRef.current.delete(key)
-    }
-    setTracks(Array.from(tracksRef.current.values()))
-  }, [])
+  scanningRef.current = scanning
 
-  const stopStreamOnly = useCallback(() => {
+  const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
     streamRef.current = null
   }, [])
 
   const startCamera = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError('Camera API not available in this browser')
-      setReady(false)
       return
     }
-
     const startId = ++startIdRef.current
     setCameraError(null)
     setReady(false)
-    stopStreamOnly()
-
+    stopStream()
+    tracksRef.current = []
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -411,312 +188,349 @@ export default function LiveCameraPage() {
           facingMode: { ideal: facingMode },
           width: { ideal: 1280 },
           height: { ideal: 720 },
+          frameRate: { ideal: 30 },
         },
       })
-
-      if (startId !== startIdRef.current) {
-        stream.getTracks().forEach((track) => track.stop())
-        return
-      }
-
-      streamRef.current = stream
       const video = videoRef.current
-      if (!video) {
+      if (startId !== startIdRef.current || !video) {
         stream.getTracks().forEach((track) => track.stop())
         return
       }
-
+      streamRef.current = stream
       video.srcObject = stream
       video.muted = true
-      video.playsInline = true
-
-      try {
-        await video.play()
-      } catch (err) {
-        if (isPlayAbort(err) || startId !== startIdRef.current) return
-        throw err
-      }
-
-      if (startId !== startIdRef.current) return
-      setReady(true)
-      setCameraError(null)
+      await video.play()
+      if (startId === startIdRef.current) setReady(true)
     } catch (err) {
-      if (startId !== startIdRef.current || isPlayAbort(err)) return
-      stopStreamOnly()
+      if (startId !== startIdRef.current || (err as Error)?.name === 'AbortError') return
+      stopStream()
       setCameraError(err instanceof Error ? err.message : 'Camera permission denied')
-      setReady(false)
     }
-  }, [facingMode, stopStreamOnly])
+  }, [facingMode, stopStream])
 
   useEffect(() => {
     void startCamera()
     return () => {
       startIdRef.current += 1
-      stopStreamOnly()
-      const video = videoRef.current
-      if (video) video.srcObject = null
+      stopStream()
     }
-  }, [startCamera, stopStreamOnly])
+  }, [startCamera, stopStream])
 
   useEffect(() => {
-    if (!navigator.geolocation) return
-    navigator.geolocation.getCurrentPosition(
-      () => setLocationLabel('Device location'),
-      () => setLocationLabel('Mogadishu'),
-      { enableHighAccuracy: true, timeout: 8000 },
-    )
-  }, [])
+    if (!ready) return
+    const video = videoRef.current
+    const overlay = overlayRef.current
+    if (!video || !overlay) return
 
-  // Drop stale HUD locks even when OCR is quiet
-  useEffect(() => {
-    const id = window.setInterval(() => publishTracks(), 400)
-    return () => window.clearInterval(id)
-  }, [publishTracks])
+    const worker = new Worker(new URL('../../../lib/plate-worker.ts', import.meta.url))
+    const crop = document.createElement('canvas')
+    const full = document.createElement('canvas')
+    const abort = new AbortController()
+    let stopped = false
+    let frame = 0
+    let videoHandle = 0
+    let drawHandle = 0
+    let nextId = 1
+    let inFlight = false // one plate request at a time, so reads never queue behind each other
+    let processing = false // frames that arrive while the worker is busy are skipped, not queued
+    let keepNext = false
+    let rawFrames = typeof VideoFrame !== 'undefined'
+    let wantFull = false
+    let seeding: ((seeds: Extract<WorkerResponse, { type: 'seed' }>['seeds']) => void) | null = null
+    let lastUsefulAt = performance.now()
+    let updatedAt = performance.now()
+    let interval = 33
+    let trackMs = 0
+    let readMs = 0
+    let cameraFrames = 0
+    let trackedFrames = 0
+    let statsAt = performance.now()
 
-  const upsertDetection = useCallback(
-    (det: CvDetection, frame: HTMLCanvasElement) => {
-      const plate = normalizePlateCandidate(det.plate)
-      if (!looksLikeRealPlate(plate)) return
+    const post = (message: WorkerRequest, transfer: Transferable[] = []) => worker.postMessage(message, transfer)
 
-      // Registry came with OCR — unregistered stays invisible
-      if (det.found === false || (!det.vehicle && det.found !== true)) {
-        const missedAt = missedPlatesRef.current.get(plate)
-        if (!missedAt || Date.now() - missedAt > MISS_COOLDOWN_MS) {
-          missedPlatesRef.current.set(plate, Date.now())
-        }
-        // Drop any provisional HUD for this plate
-        for (const [key, row] of tracksRef.current) {
-          if (platesRelated(row.plate, plate) && !row.found) tracksRef.current.delete(key)
-        }
-        publishTracks()
-        return
-      }
+    const send = async (blob: Blob, mode: 'crop' | 'full') => {
+      const form = new FormData()
+      form.append('mode', mode)
+      form.append('frame', blob, 'plate.jpg')
+      const result = await apiRef.current<PlateResponse>('/live/plate-ocr', { method: 'POST', body: form, signal: abort.signal })
+      setServiceError(null)
+      return result
+    }
 
-      // Only show when vehicle+tax arrived in the same OCR response
-      if (!det.vehicle) return
+    const fail = (err: unknown) => {
+      if (!abort.signal.aborted) setServiceError(err instanceof Error ? err.message.slice(0, 120) : 'Plate reader unavailable')
+    }
 
-      const confPct = Math.round((det.ocrConfidence || 0) * 100)
-      const now = Date.now()
-      const voteKey =
-        [...tracksRef.current.values()].find(
-          (t) => platesRelated(t.plate, plate) || iou(t.bbox, det.bbox) > 0.25,
-        )?.id || plate
+    const newTrack = (box: Box, template: Template, now: number): Track => ({
+      id: nextId++,
+      box,
+      shown: box,
+      vx: 0,
+      vy: 0,
+      template,
+      age: 0,
+      misses: 0,
+      reads: new Map(),
+      plate: null,
+      locked: false,
+      vehicle: null,
+      failedReads: 0,
+      nextReadAt: now,
+      bornAt: now,
+    })
 
-      const votes = [
-        ...(votesByKeyRef.current.get(voteKey) || []).filter((v) => now - v.at <= VOTE_WINDOW_MS),
-        { plate, conf: confPct, at: now },
-      ].slice(-6)
-      votesByKeyRef.current.set(voteKey, votes)
+    /** Two matching reads (or a registered plate read once with near certainty) lock a track. */
+    const addRead = (track: Track, plate: string, conf: number, vehicle: LookupVehicle | null) => {
+      const seen = track.reads.get(plate)
+      const read = { count: (seen?.count ?? 0) + 1, conf: Math.max(seen?.conf ?? 0, conf), vehicle }
+      track.reads.set(plate, read)
+      const [best, info] = [...track.reads].sort((a, b) => b[1].count - a[1].count || b[1].conf - a[1].conf)[0]
+      track.plate = best
+      track.vehicle = info.vehicle
+      track.failedReads = 0
+      const wasLocked = track.locked
+      track.locked = info.count >= 2 || Boolean(info.vehicle && info.conf >= 0.97)
+      return track.locked && !wasLocked
+    }
 
-      // Matched registry + structured plate → lock immediately (plate+tax together)
-      const registryLock =
-        Boolean(det.vehicle) &&
-        isStructuredPlate(plate) &&
-        (det.ocrConfidence >= HIGH_CONF_CONFIRM || confPct >= 55)
-      const confirmed = registryLock
-        ? { plate, conf: Math.max(confPct, 70) }
-        : confirmPlateFromVotes(votes)
-      if (!confirmed) {
-        setStatusHint('watching…')
-        return
-      }
-
-      const displayPlate =
-        det.vehicle.plate?.raw ||
-        det.vehicle.plate?.normalized ||
-        confirmed.plate
-      const vehicle: LookupVehicle = {
-        ...det.vehicle,
-        taxStatus: det.taxStatus || det.vehicle.taxStatus,
-      }
-
-      let track =
-        [...tracksRef.current.values()].find(
-          (t) => platesRelated(t.plate, displayPlate) || iou(t.bbox, det.bbox) > 0.28,
-        ) || null
-
-      const cropUrl = cropPlatePreview(frame, det.bbox)
-      if (!track) {
-        track = {
-          id: displayPlate,
-          plate: displayPlate,
-          bbox: det.bbox,
-          confidence: confirmed.conf / 100,
-          lastSeen: now,
-          vehicle,
-          found: true,
-          lookingUp: false,
-          cropUrl,
-        }
-        tracksRef.current.set(track.id, track)
-      } else {
-        track.plate = preferFullerPlate(track.plate, displayPlate)
-        track.bbox = smoothBbox(track.bbox, det.bbox)
-        track.confidence = Math.max(track.confidence, confirmed.conf / 100)
-        track.lastSeen = now
-        track.vehicle = vehicle
-        track.found = true
-        track.lookingUp = false
-        if (cropUrl) track.cropUrl = cropUrl
-        if (track.id !== displayPlate) {
-          tracksRef.current.delete(track.id)
-          track.id = displayPlate
-          tracksRef.current.set(displayPlate, track)
-        }
-      }
-
-      missedPlatesRef.current.delete(plate)
-      publishTracks()
-      setStatusHint(`${displayPlate} · ${taxLabel(vehicle.taxStatus)}`)
-    },
-    [publishTracks],
-  )
-
-  const scanFrame = useCallback(
-    async (opts?: { quiet?: boolean }) => {
-      const quiet = Boolean(opts?.quiet)
-      const video = videoRef.current
-      const canvas = captureCanvasRef.current
-      if (!video || !canvas || !ready) {
-        if (!quiet) toast.error('Open the camera first')
-        return
-      }
-      // One in-flight OCR only — queue a follow-up with the freshest frame
-      if (busyRef.current) {
-        pendingScanRef.current = true
-        return
-      }
-      const controller = new AbortController()
-      abortRef.current = controller
-      const gen = ++scanGenRef.current
-      busyRef.current = true
-      pendingScanRef.current = false
-      setScanning(true)
+    const readTrack = async (track: Track) => {
+      inFlight = true
+      const started = performance.now()
       try {
-        const w = video.videoWidth || 1280
-        const h = video.videoHeight || 720
-        if (w < 32 || h < 32) return
-        canvas.width = w
-        canvas.height = h
-        const ctx = canvas.getContext('2d', { willReadFrequently: true })
-        if (!ctx) throw new Error('Canvas unavailable')
-        ctx.drawImage(video, 0, 0, w, h)
-
-        const upload = prepareFullFrame(canvas)
-        const blob = await canvasToJpegBlob(upload, UPLOAD_JPEG_QUALITY)
-        if (gen !== scanGenRef.current) return
-        const form = new FormData()
-        form.append('frame', blob, 'live-scene.jpg')
-
-        const cv = await api<{
-          found: boolean
-          plate?: string | null
-          ocrConfidence?: number
-          note?: string | null
-          taxStatus?: 'GREEN' | 'RED' | 'GRAY' | null
-          vehicle?: LookupVehicle | null
-          detections?: CvDetection[]
-        }>('/live/plate-ocr', {
-          method: 'POST',
-          body: form,
-          signal: controller.signal,
-        })
-        if (gen !== scanGenRef.current) return
-
-        const dets: CvDetection[] = Array.isArray(cv.detections) ? cv.detections : []
-        if (!dets.length && cv.plate) {
-          dets.push({
-            plate: String(cv.plate),
-            ocrConfidence: Number(cv.ocrConfidence || 0.7),
-            bbox: { x: 0.22, y: 0.42, w: 0.56, h: 0.16 },
-            found: Boolean(cv.vehicle),
-            vehicle: cv.vehicle ?? null,
-            taxStatus: cv.taxStatus ?? cv.vehicle?.taxStatus ?? null,
-          })
-        }
-
-        if (!dets.length) {
-          if (!tracksRef.current.size) setStatusHint('watching…')
+        const scale = video.videoWidth / WORK_WIDTH
+        const sx = Math.max(0, (track.box.x - track.box.w * 0.06) * scale)
+        const sy = Math.max(0, (track.box.y - track.box.h * 0.06) * scale)
+        const sw = Math.min(video.videoWidth - sx, track.box.w * 1.12 * scale)
+        const sh = Math.min(video.videoHeight - sy, track.box.h * 1.12 * scale)
+        if (sw < 40 || sh < 12) {
+          track.nextReadAt = started + 500
           return
         }
-
-        let matched = 0
-        for (const det of dets) {
-          if (!det?.plate || !det.bbox) continue
-          const normalized: CvDetection = {
-            plate: det.plate,
-            ocrConfidence: Number(det.ocrConfidence || 0),
-            bbox: {
-              x: Number(det.bbox.x || 0),
-              y: Number(det.bbox.y || 0),
-              w: Math.max(0.04, Number(det.bbox.w || 0)),
-              h: Math.max(0.03, Number(det.bbox.h || 0)),
-            },
-            found: det.found,
-            vehicle: det.vehicle ?? null,
-            taxStatus: det.taxStatus ?? det.vehicle?.taxStatus ?? null,
+        crop.width = Math.round(Math.min(480, Math.max(240, sw)))
+        crop.height = Math.round((crop.width * sh) / sw)
+        crop.getContext('2d')?.drawImage(video, sx, sy, sw, sh, 0, 0, crop.width, crop.height)
+        const result = await send(await toBlob(crop, 0.85), 'crop')
+        readMs = Math.round(performance.now() - started)
+        const det = result.detections?.[0]
+        if (det?.plate) {
+          lastUsefulAt = performance.now()
+          const justLocked = addRead(track, det.plate, det.ocrConfidence ?? 0, det.vehicle ? { ...det.vehicle, taxStatus: det.taxStatus ?? det.vehicle.taxStatus } : null)
+          if (justLocked) {
+            const { text, tone } = describe(track.vehicle)
+            setLast({ plate: track.plate!, detail: text, tone, crop: crop.toDataURL('image/jpeg', 0.8), ms: Math.round(performance.now() - track.bornAt) })
           }
-          if (normalized.found && normalized.vehicle) matched += 1
-          upsertDetection(normalized, canvas)
+          track.nextReadAt = performance.now() + (track.locked ? REVERIFY_MS : 0)
+        } else {
+          track.failedReads += 1
+          track.nextReadAt = performance.now() + 150 * 2 ** Math.min(5, track.failedReads)
         }
-        if (matched > 1) setStatusHint(`${matched} cars locked`)
-        else if (matched === 0) setStatusHint('watching…')
       } catch (err) {
-        if (controller.signal.aborted || gen !== scanGenRef.current) return
-        const hint = err instanceof Error ? err.message : 'CV unavailable'
-        if (/aborted|AbortError/i.test(hint)) return
-        const authFail = /CV auth|Bad CV token|CV_AUTH/i.test(hint)
-        const timedOut = /timeout|CV_TIMEOUT|timed out|Something went wrong/i.test(hint)
-        const upstreamFail = /CV service error|CV_UPSTREAM|CV_DOWN|unreachable/i.test(hint)
-        if (authFail) setStatusHint('CV auth — restart API+CV')
-        else if (timedOut) setStatusHint('retrying…')
-        else if (upstreamFail) setStatusHint('CV down…')
-        else if (!quiet) toast.error(hint.slice(0, 120))
-        else setStatusHint('retrying…')
+        track.nextReadAt = performance.now() + 2000
+        fail(err)
       } finally {
-        if (gen === scanGenRef.current) {
-          setScanning(false)
-          busyRef.current = false
-          if (pendingScanRef.current) {
-            pendingScanRef.current = false
-            queueMicrotask(() => {
-              void scanFrameRef.current({ quiet: true })
-            })
-          }
+        inFlight = false
+      }
+    }
+
+    /** Fallback for plates the browser finder misses: the service searches the whole frame. */
+    const fullScan = async () => {
+      inFlight = true
+      const started = performance.now()
+      try {
+        full.width = 640
+        full.height = Math.round((640 * video.videoHeight) / video.videoWidth)
+        full.getContext('2d')?.drawImage(video, 0, 0, full.width, full.height)
+        keepNext = true // the worker remembers this moment; the car moves on before the answer
+        const result = await send(await toBlob(full, 0.7), 'full')
+        readMs = Math.round(performance.now() - started)
+        const dets = (result.detections ?? []).filter((d) => d.plate && d.bbox)
+        if (!dets.length || stopped) return
+        const height = WORK_WIDTH * (video.videoHeight / video.videoWidth)
+        const boxes = dets.map((d) => ({ x: d.bbox!.x * WORK_WIDTH, y: d.bbox!.y * height, w: d.bbox!.w * WORK_WIDTH, h: d.bbox!.h * height }))
+        seeding = (seeds) => {
+          seeds.forEach((seed, i) => {
+            const det = dets[i]
+            if (seed.texture < MIN_TEXTURE || seed.diff > MAX_DIFF) return
+            if (tracksRef.current.some((t) => iou(t.box, seed.box) > 0.2)) return
+            const track = newTrack(seed.box, seed.template, performance.now())
+            addRead(track, det.plate!, det.ocrConfidence ?? 0, det.vehicle ?? null)
+            tracksRef.current.push(track)
+          })
+        }
+        post({ type: 'seed', boxes })
+      } catch (err) {
+        fail(err)
+      } finally {
+        inFlight = false
+      }
+    }
+
+    const apply = (message: Extract<WorkerResponse, { type: 'frame' }>) => {
+      const now = performance.now()
+      interval = interval * 0.8 + Math.min(200, now - updatedAt) * 0.2
+      updatedAt = now
+      trackedFrames += 1
+      trackMs = trackMs ? trackMs * 0.9 + message.ms * 0.1 : message.ms
+      if (!scanningRef.current) return
+
+      for (const found of message.found) {
+        const track = tracksRef.current.find((t) => t.id === found.id)
+        if (!track) continue
+        if (found.diff > MAX_DIFF || found.texture < MIN_TEXTURE) {
+          track.misses += 1
+          track.vx *= 0.5
+          track.vy *= 0.5
+          continue
+        }
+        track.vx = (found.box.x - track.box.x) * 0.6 + track.vx * 0.4
+        track.vy = (found.box.y - track.box.y) * 0.6 + track.vy * 0.4
+        track.box = found.box
+        track.age += 1
+        track.misses = 0
+      }
+
+      for (const { box, template } of message.candidates) {
+        const track = tracksRef.current.find((t) => iou(t.box, box) > 0.3)
+        if (!track) tracksRef.current.push(newTrack(box, template, now))
+        else if (iou(track.box, box) > 0.45) {
+          track.box = { x: (track.box.x + box.x) / 2, y: (track.box.y + box.y) / 2, w: (track.box.w + box.w) / 2, h: (track.box.h + box.h) / 2 }
+          track.template = template
+          track.misses = 0
         }
       }
-    },
-    [api, ready, upsertDetection],
-  )
 
-  scanFrameRef.current = scanFrame
+      tracksRef.current = tracksRef.current
+        .filter((t) => t.misses <= MAX_MISSES)
+        // One box per place and per plate; the one seen in this frame for longest wins
+        .sort((a, b) => a.misses - b.misses || Number(b.locked) - Number(a.locked) || b.age - a.age)
+        .filter(
+          (t, i, all) => !all.slice(0, i).some((other) => iou(other.box, t.box) > 0.3 || (t.plate && other.plate === t.plate)),
+        )
+        .slice(0, 4)
 
-  useEffect(() => {
-    if (!autoScan || !ready || cameraError) return
-    let cancelled = false
-    const run = () => {
-      if (cancelled) return
-      void scanFrameRef.current({ quiet: true })
+      if (inFlight) return
+      if (tracksRef.current.some((t) => t.locked && t.misses === 0)) lastUsefulAt = now
+      // Read one plate at a time, newest and largest first
+      const next = tracksRef.current
+        .filter((t) => t.misses === 0 && t.nextReadAt <= now && (t.age >= 2 || t.plate))
+        .sort((a, b) => Number(a.locked) - Number(b.locked) || a.failedReads - b.failedReads || b.box.w - a.box.w)[0]
+      wantFull = now - lastUsefulAt > FULL_SCAN_AFTER_MS
+      if (wantFull) {
+        wantFull = false
+        lastUsefulAt = now
+        void fullScan()
+      } else if (next) void readTrack(next)
     }
-    const warm = window.setTimeout(run, 150)
-    const id = window.setInterval(run, SCAN_INTERVAL_MS)
+
+    worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
+      if (stopped) return
+      if (data.type === 'seed') {
+        seeding?.(data.seeds)
+        seeding = null
+        return
+      }
+      processing = false
+      if (data.type === 'unsupported') rawFrames = false
+      else apply(data)
+    }
+    worker.onerror = () => setServiceError('Plate tracker failed to start')
+
+    const grab = async () => {
+      if (processing || !video.videoWidth) return
+      processing = true
+      try {
+        const height = Math.round((WORK_WIDTH * video.videoHeight) / video.videoWidth)
+        const source = rawFrames
+          ? new VideoFrame(video)
+          : await createImageBitmap(video, { resizeWidth: WORK_WIDTH, resizeHeight: height })
+        if (stopped) return source.close()
+        const tracks = tracksRef.current.map((t) => ({
+          id: t.id,
+          box: { ...t.box, x: t.box.x + t.vx, y: t.box.y + t.vy },
+          template: t.template,
+        }))
+        post({ type: 'frame', source, width: WORK_WIDTH, height, tracks, locate: frame++ % LOCATE_EVERY === 0, keep: keepNext }, [source])
+        keepNext = false
+      } catch {
+        processing = false
+      }
+    }
+
+    const draw = () => {
+      if (stopped) return
+      drawHandle = requestAnimationFrame(draw)
+      const now = performance.now()
+      if (now - statsAt >= 500) {
+        const seconds = (now - statsAt) / 1000
+        setStats({
+          cameraFps: Math.round(cameraFrames / seconds),
+          fps: Math.round(trackedFrames / seconds),
+          trackMs: Math.round(trackMs),
+          readMs,
+          size: `${video.videoWidth}×${video.videoHeight}`,
+        })
+        cameraFrames = 0
+        trackedFrames = 0
+        statsAt = now
+      }
+      const ctx = overlay.getContext('2d')
+      if (!ctx || !video.videoWidth) return
+      const dpr = Math.min(1.5, window.devicePixelRatio || 1)
+      const cw = overlay.clientWidth
+      const ch = overlay.clientHeight
+      if (overlay.width !== Math.round(cw * dpr) || overlay.height !== Math.round(ch * dpr)) {
+        overlay.width = Math.round(cw * dpr)
+        overlay.height = Math.round(ch * dpr)
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, cw, ch)
+      if (!scanningRef.current) {
+        tracksRef.current = []
+        return
+      }
+      // The video uses object-cover, so map analysis pixels the same way
+      const cover = Math.max(cw / video.videoWidth, ch / video.videoHeight)
+      const offsetX = (cw - video.videoWidth * cover) / 2
+      const offsetY = (ch - video.videoHeight * cover) / 2
+      const zoom = (video.videoWidth / WORK_WIDTH) * cover
+      // Lead the box by its own motion to make up for the time the pixels took to process
+      const lead = Math.min(1.5, (now - updatedAt) / Math.max(16, interval))
+      for (const t of tracksRef.current) {
+        const moving = t.misses === 0 ? lead : 0
+        t.shown = {
+          x: t.shown.x + (t.box.x + t.vx * moving - t.shown.x) * 0.75,
+          y: t.shown.y + (t.box.y + t.vy * moving - t.shown.y) * 0.75,
+          w: t.shown.w + (t.box.w - t.shown.w) * 0.35,
+          h: t.shown.h + (t.box.h - t.shown.h) * 0.35,
+        }
+        // Unread candidates only appear once they have held still for a few frames
+        if (!t.plate && (t.age < 4 || t.failedReads > 2 || t.misses > 1)) continue
+        if (t.misses > 3) continue
+        drawTrack(ctx, t, { x: offsetX + t.shown.x * zoom, y: offsetY + t.shown.y * zoom, w: t.shown.w * zoom, h: t.shown.h * zoom }, now)
+      }
+    }
+
+    // Camera frames drive the tracking; the screen refresh drives the drawing
+    const usesVideoFrames = 'requestVideoFrameCallback' in video
+    const onFrame = () => {
+      if (stopped) return
+      cameraFrames += 1
+      if (scanningRef.current) void grab()
+      videoHandle = usesVideoFrames ? video.requestVideoFrameCallback(onFrame) : requestAnimationFrame(onFrame)
+    }
+    onFrame()
+    drawHandle = requestAnimationFrame(draw)
+
     return () => {
-      cancelled = true
-      abortRef.current?.abort()
-      window.clearTimeout(warm)
-      window.clearInterval(id)
+      stopped = true
+      abort.abort()
+      worker.terminate()
+      cancelAnimationFrame(drawHandle)
+      if (usesVideoFrames) video.cancelVideoFrameCallback(videoHandle)
+      else cancelAnimationFrame(videoHandle)
+      tracksRef.current = []
     }
-  }, [autoScan, ready, cameraError])
-
-  const statusLine = useMemo(() => {
-    if (cameraError) return 'Camera blocked'
-    if (!ready) return 'Starting camera…'
-    if (scanning) return 'Scanning scene…'
-    if (autoScan) return `Live · multi-car · ${locationLabel}`
-    return 'Live · paused'
-  }, [autoScan, cameraError, locationLabel, ready, scanning])
-
-  const visibleTracks = tracks.filter((t) => t.found || t.lookingUp || Date.now() - t.lastSeen < 1200)
+  }, [ready])
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-black">
@@ -727,63 +541,37 @@ export default function LiveCameraPage() {
         autoPlay
         className={`absolute inset-0 h-full w-full object-cover ${cameraError ? 'opacity-0' : 'opacity-100'}`}
       />
-      <canvas ref={captureCanvasRef} className="hidden" />
+      <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 z-10 h-full w-full" />
 
       {cameraError ? (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 px-6 text-center text-white/80">
           <VideoOff className="h-10 w-10 text-white/50" />
           <p className="text-[15px] font-medium">Camera unavailable</p>
           <p className="max-w-sm text-[13px] text-white/50">Allow camera access, then reconnect.</p>
-          <button
-            type="button"
-            onClick={() => void startCamera()}
-            className="mt-2 rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-[#0f172a]"
-          >
+          <button type="button" onClick={() => void startCamera()} className="mt-2 rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-[#0f172a]">
             Try again
           </button>
         </div>
       ) : null}
 
-      {/* Multi-car locks + HUD overlays (registered plates only stay visible after lookup) */}
-      {!cameraError ? (
-        <div className="pointer-events-none absolute inset-0 z-20">
-          {visibleTracks.map((track) => (
-            <div key={track.id}>
-              <PlateLockBox track={track} />
-              {(track.found || track.lookingUp) && <PlateHud track={track} />}
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Top chrome */}
       <div className="absolute left-3 right-3 top-3 z-30 flex items-start justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="rounded-full bg-black/55 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-white backdrop-blur">
             <span className="mr-2 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#ef4444]" />
             Live
           </div>
-          <div className="max-w-[240px] truncate rounded-full bg-black/55 px-3 py-1.5 font-mono text-[11px] tracking-[0.08em] text-emerald-300/90 backdrop-blur">
-            {statusHint}
-          </div>
-          {tracks.filter((t) => t.found).length > 0 ? (
-            <div className="rounded-full bg-black/55 px-3 py-1.5 text-[11px] font-semibold text-white/80 backdrop-blur">
-              {tracks.filter((t) => t.found).length} locked
-            </div>
+          {serviceError ? (
+            <div className="max-w-[320px] truncate rounded-full bg-rose-950/80 px-3 py-1.5 text-[11px] text-rose-200">{serviceError}</div>
           ) : null}
         </div>
         <div className="flex flex-wrap justify-end gap-2">
           <button
             type="button"
-            onClick={() => setAutoScan((v) => !v)}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold backdrop-blur ${
-              autoScan
-                ? 'border-white/20 bg-white text-[#0f172a]'
-                : 'border-white/20 bg-black/55 text-white'
-            }`}
+            onClick={() => setScanning((v) => !v)}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-full border border-white/20 px-3 text-[12px] font-semibold backdrop-blur ${scanning ? 'bg-white text-[#0f172a]' : 'bg-black/55 text-white'}`}
           >
             <ScanLine className="h-3.5 w-3.5" strokeWidth={1.85} />
-            {autoScan ? 'Auto on' : 'Auto off'}
+            {scanning ? 'Auto on' : 'Auto off'}
           </button>
           <button
             type="button"
@@ -804,25 +592,32 @@ export default function LiveCameraPage() {
         </div>
       </div>
 
-      {/* Bottom chrome */}
-      <div className="absolute bottom-4 left-3 right-3 z-30 flex items-end justify-between gap-3">
-        <div className="space-y-1">
-          <p className="rounded-full bg-black/55 px-3 py-1.5 text-[12px] text-white/85 backdrop-blur">
-            {statusLine}
-          </p>
-          <p className="px-1 text-[10px] text-white/45">
-            Green = tax paid · Red = tax due · Detections do not establish a violation
-          </p>
+      {ready ? (
+        <div className="absolute left-3 top-14 z-30 flex gap-2" title="Track: time to follow plates in one camera frame. Read: time for the last plate read.">
+          <Stat label="FPS" value={stats.fps} unit={`/ ${stats.cameraFps} cam`} good={stats.fps >= 24} />
+          <Stat label="Track" value={stats.trackMs} unit="ms" good={stats.trackMs <= 20} />
+          <Stat label="Read" value={stats.readMs || '—'} unit={stats.readMs ? 'ms' : ''} good={stats.readMs <= 300} />
         </div>
-        <button
-          type="button"
-          disabled={scanning || !ready || Boolean(cameraError)}
-          onClick={() => void scanFrame({ quiet: false })}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-white px-5 text-[13px] font-semibold text-[#0f172a] transition hover:bg-[#F8FAFC] disabled:opacity-60"
-        >
-          {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanLine className="h-4 w-4" />}
-          Scan now
-        </button>
+      ) : null}
+
+      <div className="absolute bottom-4 left-3 right-3 z-30 flex flex-col items-start gap-2">
+        {last ? (
+          <div className="flex items-center gap-3 overflow-hidden rounded-xl bg-black/70 p-2 pr-4 backdrop-blur" style={{ boxShadow: `inset 3px 0 0 ${last.tone}` }}>
+            {last.crop ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={last.crop} alt="" className="ml-1 h-11 w-28 rounded-md object-contain" />
+            ) : null}
+            <div>
+              <p className="font-mono text-[17px] font-bold tracking-[0.1em] text-white">{last.plate}</p>
+              <p className="text-[11px] font-semibold" style={{ color: last.tone }}>
+                {last.detail} <span className="font-normal text-white/50">· locked in {last.ms} ms</span>
+              </p>
+            </div>
+          </div>
+        ) : null}
+        <p className="px-1 text-[10px] text-white/50">
+          Green = tax paid · Red = tax due · Detections do not establish a violation{stats.size ? ` · camera ${stats.size}` : ''}
+        </p>
       </div>
     </div>
   )

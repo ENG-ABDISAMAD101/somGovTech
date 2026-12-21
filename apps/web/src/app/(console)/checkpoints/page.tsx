@@ -16,6 +16,7 @@ import { API, useApi } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
 import { useSocket } from '@/lib/socket'
 import { visionPlaybackUrl } from '@/lib/vision-media'
+import { ListSkeleton, VideoBlockSkeleton } from '@/components/skeletons'
 
 type CheckpointAlert = {
   id?: string
@@ -41,10 +42,16 @@ type CheckpointAlert = {
   seenAt?: number
 }
 
+/** A tax-due vehicle from the registry. Not a camera sighting. */
+type DueVehicle = { id: string; plate: string; category: string | null; color: string | null; ownerName: string | null }
+
 type Monitor = { cameraId: string; cameraName: string; sceneId: string; eventCount: number }
 
 /** Tax-due plates stay on the desk feed for this long after they arrive. */
 const TAX_FEED_WINDOW_MS = 60_000
+/** The registry's tax-due list is shown one plate at a time, this long each. */
+const DUE_ROTATE_MS = 60_000
+const DUE_RELOAD_MS = 5 * 60_000
 /** Registry lookups for monitoring events are reused for this long. */
 const LOOKUP_TTL_MS = 30_000
 
@@ -349,6 +356,7 @@ export default function CheckpointPage() {
   const [monitor, setMonitor] = useState<Monitor | null>(null)
   const [videoTime, setVideoTime] = useState(0)
   const [videoError, setVideoError] = useState(false)
+  const [due, setDue] = useState<{ vehicles: DueVehicle[]; since: number }>({ vehicles: [], since: 0 })
 
   const monitorVideoRef = useRef<HTMLVideoElement>(null)
   const monitorRef = useRef<Monitor | null>(null)
@@ -379,6 +387,25 @@ export default function CheckpointPage() {
       cancelled = true
     }
   }, [api])
+
+  // Tax-due vehicles from the registry, refreshed now and then so payments drop off.
+  const checkpointId: string | undefined = workspace?.checkpoint?.id
+  useEffect(() => {
+    if (!checkpointId) return
+    let cancelled = false
+    const load = () =>
+      api<{ vehicles: DueVehicle[] }>(`/checkpoints/${checkpointId}/tax-due`)
+        .then((body) => {
+          if (!cancelled) setDue((current) => ({ vehicles: body.vehicles, since: current.since || Date.now() }))
+        })
+        .catch(() => undefined) // keep the last list; the next reload tries again
+    void load()
+    const id = window.setInterval(load, DUE_RELOAD_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [api, checkpointId])
 
   // Pick the first assigned camera that has recorded traffic events and play its monitoring video.
   useEffect(() => {
@@ -532,6 +559,13 @@ export default function CheckpointPage() {
 
   const taxFeed = useMemo(() => alerts.filter((row) => isTaxDueAlert(row) && isFresh(row, now)), [alerts, now])
 
+  // One registry plate per minute; a plate already on the live feed is not repeated.
+  const turn = due.vehicles.length ? Math.floor(Math.max(0, now - due.since) / DUE_ROTATE_MS) % due.vehicles.length : 0
+  const candidate = due.vehicles[turn]
+  const dueNow =
+    candidate && !taxFeed.some((row) => normalizePlate(plateText(row)) === normalizePlate(candidate.plate)) ? candidate : null
+  const secondsLeft = 60 - Math.floor((Math.max(0, now - due.since) % DUE_ROTATE_MS) / 1000)
+
   // Profile for the plate in the search box. Hidden when the search is empty.
   const key = normalizePlate(plate)
   const registryVehicle = result?.found && normalizePlate(result.vehicle?.plate?.raw) === key ? result.vehicle : null
@@ -586,7 +620,7 @@ export default function CheckpointPage() {
             {workspace?.checkpoint?.name || t('nav.checkpoints')}
           </h1>
           <p className="mt-1 max-w-xl text-sm text-[#6b7280]">
-            Tax-due plates from the monitoring video stay on the feed for one minute.
+            Tax-due plates from the monitoring video stay on the feed for one minute. Registry tax-due plates take turns, one per minute.
           </p>
         </div>
         <div className="flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-medium text-[#374151] shadow-sm">
@@ -692,6 +726,15 @@ export default function CheckpointPage() {
             </form>
           </div>
 
+          {!workspace && !error ? (
+            <>
+              <VideoBlockSkeleton />
+              <div className="rounded-3xl border border-[#E5E7EB] bg-white py-2">
+                <ListSkeleton rows={2} />
+              </div>
+            </>
+          ) : null}
+
           {monitor ? (
             <section className="overflow-hidden rounded-3xl bg-slate-950 shadow-sm ring-1 ring-slate-900/10">
               <div className="relative aspect-video bg-black">
@@ -763,7 +806,7 @@ export default function CheckpointPage() {
                 <Bell className="h-4 w-4 text-rose-600" />
                 <h2 className="text-sm font-semibold text-[#111827]">Tax due · last minute</h2>
               </div>
-              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">{taxFeed.length}</span>
+              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">{taxFeed.length + (dueNow ? 1 : 0)}</span>
             </div>
             <ul className="max-h-[620px] divide-y divide-[#F3F4F6] overflow-y-auto">
               {taxFeed.map((alert) => {
@@ -793,8 +836,35 @@ export default function CheckpointPage() {
                   </li>
                 )
               })}
-              {!taxFeed.length ? (
-                <li className="px-4 py-8 text-center text-sm text-[#9CA3AF]">Waiting for RED tax locks…</li>
+              {dueNow ? (
+                <li key={`due-${dueNow.id}`}>
+                  <button
+                    type="button"
+                    className={`flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-[#FFF5F5] ${key === normalizePlate(dueNow.plate) ? 'bg-rose-50' : ''}`}
+                    onClick={() => selectPlate(dueNow.plate)}
+                  >
+                    <MiniAvatar category={dueNow.category} colour={dueNow.color} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-mono text-[15px] font-semibold tracking-[0.12em] text-[#111827]">{dueNow.plate}</p>
+                      <p className="mt-0.5 truncate text-xs text-[#6b7280]">
+                        {[dueNow.color, dueNow.category ? categoryLabel(dueNow.category) : null, dueNow.ownerName]
+                          .filter(Boolean)
+                          .join(' · ') || 'Tax reminder'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                        From the registry, not a camera sighting
+                        {due.vehicles.length > 1 ? ` · ${turn + 1} of ${due.vehicles.length} · next in ${secondsLeft}s` : ''}
+                      </p>
+                    </div>
+                  </button>
+                </li>
+              ) : null}
+              {!taxFeed.length && !dueNow && !error && !due.since ? (
+                <li>
+                  <ListSkeleton rows={3} />
+                </li>
+              ) : !taxFeed.length && !dueNow ? (
+                <li className="px-4 py-8 text-center text-sm text-[#9CA3AF]">No tax-due plates.</li>
               ) : null}
             </ul>
           </div>

@@ -4,14 +4,15 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 import cv2
 import requests
 
-from .pipeline import analyze_video, clear_checkpoint
-from .preview import extract_thumbnail_jpg, generate_preview_mp4
+from .detect import VideoRejected, analyze_video
+from .preview import generate_preview_mp4
 
 API = os.environ.get("SOMGOV_API_URL", "http://localhost:4000").rstrip("/")
 TOKEN = os.environ.get("CV_INGEST_TOKEN") or os.environ.get("VISION_WORKER_TOKEN") or "dev-cv-ingest-token"
@@ -30,17 +31,6 @@ def claim():
     return r.json()
 
 
-def fetch_registry_plates() -> list[str]:
-    try:
-        r = requests.get(f"{API}/vision/worker/registry-plates", headers=headers(), timeout=30)
-        r.raise_for_status()
-        plates = r.json().get("plates") or []
-        return [str(p) for p in plates if p]
-    except Exception as exc:  # noqa: BLE001
-        print(f"registry plates fetch failed: {exc}", file=sys.stderr)
-        return []
-
-
 def progress(job_id: str, pct: float, message: str, cursor=None, device: str | None = None):
     body = {"progress": pct, "message": message}
     if cursor:
@@ -57,6 +47,19 @@ def progress(job_id: str, pct: float, message: str, cursor=None, device: str | N
         ).raise_for_status()
     except Exception as exc:  # noqa: BLE001
         print(f"progress update skipped: {exc}", file=sys.stderr, flush=True)
+
+
+_last_report: dict = {"at": 0.0, "thread": None}
+
+
+def report_progress(job_id: str, pct: float, message: str, cursor=None, device: str | None = None) -> None:
+    """Progress from inside the detection loop: at most every 5 s and never waited on."""
+    previous = _last_report["thread"]
+    if time.monotonic() - _last_report["at"] < 5 or (previous and previous.is_alive()):
+        return
+    thread = threading.Thread(target=progress, args=(job_id, pct, message, cursor, device), daemon=True)
+    _last_report.update(at=time.monotonic(), thread=thread)
+    thread.start()
 
 
 def complete(job_id: str, body: dict):
@@ -143,17 +146,13 @@ def _put_object(key: str, data: bytes, content_type: str) -> None:
 
 def write_outputs(scene_id: str, result: dict, preview_path: Path | None = None) -> dict[str, str | None]:
     tracks_key = f"videos/{scene_id}/tracks.json"
-    raw_key = f"videos/{scene_id}/raw_tracks.json"
     report_key = f"videos/{scene_id}/report.json"
-    thumb_key = f"videos/{scene_id}/thumbnail.jpg"
+    thumb_key: str | None = f"videos/{scene_id}/thumbnail.jpg"
     preview_key = f"videos/{scene_id}/preview.mp4"
 
-    _put_object(tracks_key, json.dumps(result["tracks"]).encode("utf-8"), "application/json")
-    _put_object(raw_key, json.dumps(result["raw"]).encode("utf-8"), "application/json")
+    _put_object(tracks_key, json.dumps(result["tracks"], separators=(",", ":")).encode("utf-8"), "application/json")
     report = {
         "stats": result["stats"],
-        "meta": result["meta"],
-        "perf": result.get("perf"),
         "models": result["tracks"].get("models"),
         "source": "recorded",
         "establishes_violation": False,
@@ -161,27 +160,18 @@ def write_outputs(scene_id: str, result: dict, preview_path: Path | None = None)
     _put_object(report_key, json.dumps(report, indent=2).encode("utf-8"), "application/json")
 
     thumb = result.get("thumbnail_bgr")
-    if thumb is not None:
-        ok, enc = cv2.imencode(".jpg", thumb)
-        if ok:
-            _put_object(thumb_key, enc.tobytes(), "image/jpeg")
-        else:
-            thumb_key = ""
+    ok, enc = cv2.imencode(".jpg", thumb) if thumb is not None else (False, None)
+    if ok:
+        _put_object(thumb_key, enc.tobytes(), "image/jpeg")
     else:
-        thumb_key = ""
+        thumb_key = None
 
     preview_out: str | None = None
     if preview_path and preview_path.is_file():
         _put_object(preview_key, preview_path.read_bytes(), "video/mp4")
         preview_out = preview_key
 
-    return {
-        "tracksKey": tracks_key,
-        "rawTracksKey": raw_key,
-        "reportKey": report_key,
-        "thumbnailKey": thumb_key or None,
-        "previewVideoKey": preview_out,
-    }
+    return {"tracksKey": tracks_key, "reportKey": report_key, "thumbnailKey": thumb_key, "previewVideoKey": preview_out}
 
 
 def process_job(payload: dict) -> None:
@@ -193,85 +183,54 @@ def process_job(payload: dict) -> None:
         return
 
     settings = dict(scene.get("analysisSettings") or {})
-    # CPU defaults — override only when unset
-    settings.setdefault("sampleFps", float(os.environ.get("VISION_SAMPLE_FPS", "3")))  # 3 FPS sample keeps CPU jobs under ~15–25 min
-    settings.setdefault("imgsz", int(os.environ.get("VISION_IMGSZ", "512")))
+    # CPU defaults; a scene's own settings win.
+    settings.setdefault("sampleFps", float(os.environ.get("VISION_SAMPLE_FPS", "8")))
+    settings.setdefault("imgsz", int(os.environ.get("VISION_IMGSZ", "768")))
     settings.setdefault("inferenceBackend", os.environ.get("VISION_INFERENCE_BACKEND", "auto"))
     settings.setdefault("vehicleModel", os.environ.get("VISION_VEHICLE_MODEL", "yolo11n"))
+    settings.setdefault("maxDurationSec", float(os.environ.get("VISION_MAX_DURATION_SEC", "1800")))
     settings.setdefault("device", "cpu")
-
-    resume_cursor = job.get("cursor") if isinstance(job.get("cursor"), dict) else None
+    # The model has no rickshaw class; its "truck" hits on these streets are mostly Bajaj.
+    if (settings.get("classMap") or {}).get("truck") == "bajaj":
+        settings["classMap"] = {}  # the old default, stored on earlier scenes: it mislabelled real trucks
 
     try:
         progress(job_id, 1, "Downloading source video", device="cpu")
         with tempfile.TemporaryDirectory(prefix="somgov-vision-") as tmp:
             src = download_original(scene, Path(tmp) / "original.mp4")
-            video_path = src
 
             def on_prog(pct: float, msg: str, cursor):
-                progress(
-                    job_id,
-                    float(pct),
-                    msg,
-                    cursor=cursor,
-                    device=str(settings.get("device") or "cpu"),
-                )
+                report_progress(job_id, max(2.0, float(pct)), msg, cursor=cursor, device=str(settings.get("device")))
 
-            progress(job_id, 4, "Loading registry plates", device="cpu")
-            registry = fetch_registry_plates()
-            print(f"registry plates={len(registry)} settings={settings}", flush=True)
-            progress(job_id, 5, "Starting detection", device="cpu")
-            result = analyze_video(
-                video_path,
-                settings=settings,
-                on_progress=on_prog,
-                registry_plates=registry,
-                scene_id=str(scene_id),
-                resume_cursor=resume_cursor,
-            )
+            progress(job_id, 2, "Starting detection", device="cpu")
+            result = analyze_video(src, settings=settings, on_progress=on_prog)
 
-            progress(job_id, 93, "Encoding preview + thumbnail", device="cpu")
-            preview_path = generate_preview_mp4(video_path, Path(tmp) / "preview.mp4")
-            # Prefer ffmpeg thumbnail when available; else pipeline thumb
-            ff_thumb = extract_thumbnail_jpg(video_path, Path(tmp) / "thumb.jpg", at_s=1.0)
-            if ff_thumb is not None and result.get("thumbnail_bgr") is None:
-                img = cv2.imread(str(ff_thumb))
-                if img is not None:
-                    result["thumbnail_bgr"] = img
-
+            if _last_report["thread"]:
+                _last_report["thread"].join(timeout=30)  # a late reply must not overwrite the next step
+            progress(job_id, 92, "Encoding playback copy", device="cpu")
+            preview_path = generate_preview_mp4(src, Path(tmp) / "preview.mp4")
             keys = write_outputs(str(scene_id), result, preview_path=preview_path)
-            meta = result["meta"]
+            tracks, stats = result["tracks"], result["stats"]
             complete(
                 job_id,
                 {
-                    "tracksKey": keys["tracksKey"],
-                    "rawTracksKey": keys["rawTracksKey"],
-                    "reportKey": keys["reportKey"],
-                    "thumbnailKey": keys.get("thumbnailKey"),
-                    "previewVideoKey": keys.get("previewVideoKey"),
-                    "analyzedVideoKey": None,
-                    "duration": meta["duration"],
-                    "fps": meta["fps"],
-                    "width": meta["width"],
-                    "height": meta["height"],
-                    "totalVehicles": meta["totalVehicles"],
-                    "recognizedPlates": meta["recognizedPlates"],
-                    "recognitionRate": meta["recognitionRate"],
-                    "processingDevice": meta["processingDevice"],
-                    "perf": result.get("perf"),
+                    **{k: v for k, v in keys.items() if v is not None},
+                    "duration": tracks["duration_s"],
+                    "fps": tracks["fps"],
+                    "width": tracks["width"],
+                    "height": tracks["height"],
+                    "totalVehicles": stats["tracks_total"],
+                    "recognizedPlates": 0,
+                    "recognitionRate": None,
+                    "processingDevice": tracks["models"]["device"],
+                    "perf": stats,
                 },
             )
-            clear_checkpoint(result.get("checkpoint_path"))
-            print(
-                f"OK job={job_id} scene={scene_id} tracks={meta['totalVehicles']} "
-                f"plates={meta['recognizedPlates']} backend={meta.get('inferenceBackend')} "
-                f"sampleFps={meta.get('sampleFps')} secs={result.get('perf', {}).get('processing_seconds')}",
-                flush=True,
-            )
+            print(f"OK job={job_id} scene={scene_id} stats={stats} models={tracks['models']}", flush=True)
     except Exception as exc:  # noqa: BLE001
-        print(f"FAIL job={job_id}: {exc}", file=sys.stderr)
+        print(f"FAIL job={job_id}: {exc}", file=sys.stderr, flush=True)
         try:
-            fail(job_id, str(exc), retry=True)
+            fail(job_id, str(exc), retry=not isinstance(exc, VideoRejected))
         except Exception as fail_exc:  # noqa: BLE001
             print(f"fail-report error: {fail_exc}", file=sys.stderr)
 
@@ -284,16 +243,6 @@ def main() -> int:
         pass
     print(f"SOMGOV vision worker starting api={API} store={STORE} id={WORKER_ID}", flush=True)
     STORE.mkdir(parents=True, exist_ok=True)
-    # Warm YOLO + OCR once so first job does not pay cold-start mid-claim
-    try:
-        from .models import get_yolo
-        from .pipeline import _reader
-
-        get_yolo(os.environ.get("VISION_VEHICLE_MODEL", "yolo11n"), device="cpu", backend=os.environ.get("VISION_INFERENCE_BACKEND", "auto"))
-        print(f"ocr warm engine={_reader().engine}", flush=True)
-    except Exception as exc:  # noqa: BLE001
-        print(f"model warm-up deferred: {exc}", flush=True)
-
     while True:
         try:
             payload = claim()
@@ -301,7 +250,7 @@ def main() -> int:
                 time.sleep(POLL_SEC)
                 continue
             job = payload.get("job") or {}
-            print(f"claimed job={job.get('id')} scene={job.get('sceneId')} cursor={job.get('cursor')}", flush=True)
+            print(f"claimed job={job.get('id')} scene={job.get('sceneId')}", flush=True)
             process_job(payload)
         except KeyboardInterrupt:
             print("shutdown", flush=True)

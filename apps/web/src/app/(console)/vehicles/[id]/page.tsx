@@ -7,6 +7,7 @@ import { NOT_A_VIOLATION, TRACE_DISCLAIMER } from '@somgov/shared'
 import { Button, Field, SourceBadge, StatusChip, TextArea, TextInput } from '@somgov/ui'
 import { useApi } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
+import { SplitSkeleton } from '@/components/skeletons'
 
 const MapView = dynamic(() => import('@/components/map-view'), { ssr: false })
 
@@ -43,7 +44,7 @@ export default function VehicleDetailPage() {
   }
 
   if (error) return <p className="text-rose-300">{error}</p>
-  if (!vehicle) return <p className="text-mist">{t('loading')}</p>
+  if (!vehicle) return <SplitSkeleton video={false} />
   const licenseTone = vehicle.licenseStatus === 'valid' ? 'GREEN' : vehicle.licenseStatus === 'expired' ? 'YELLOW' : 'GRAY'
 
   return (

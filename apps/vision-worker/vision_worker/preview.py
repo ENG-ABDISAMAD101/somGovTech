@@ -6,18 +6,16 @@ from pathlib import Path
 
 
 def _ffmpeg_bin() -> str | None:
-    which = shutil.which("ffmpeg")
-    if which:
-        return which
+    # Prefer the bundled build: an old ffmpeg on PATH rejects scale=...:-2.
     try:
         import imageio_ffmpeg
 
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
-        return None
+        return shutil.which("ffmpeg")
 
 
-def generate_preview_mp4(src: str | Path, dest: str | Path, *, max_width: int = 854, crf: int = 28) -> Path | None:
+def generate_preview_mp4(src: str | Path, dest: str | Path, *, max_width: int = 1280, crf: int = 25) -> Path | None:
     """Lightweight H.264 preview for progressive HTML5 playback. Returns dest or None."""
     ffmpeg = _ffmpeg_bin()
     if not ffmpeg:
@@ -40,13 +38,19 @@ def generate_preview_mp4(src: str | Path, dest: str | Path, *, max_width: int = 
         "veryfast",
         "-crf",
         str(crf),
+        "-maxrate",
+        "3M",
+        "-bufsize",
+        "6M",
+        "-g",
+        "60",
         "-movflags",
         "+faststart",
         "-an",
         str(dest_p),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         if proc.returncode != 0 or not dest_p.is_file() or dest_p.stat().st_size < 1024:
             print(f"preview encode failed: {proc.stderr[-400:]}", flush=True)
             return None

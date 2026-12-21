@@ -12,6 +12,7 @@ import { createBus, type EventBus } from './bus'
 import { requireUser } from './guard'
 import { HttpError } from './http'
 import { ensureIndexes, seed } from './seed'
+import { syncAdminAccount } from './admin-account'
 import { createStorage, type ObjectStorage } from './storage'
 import { rememberDb } from './whatsapp'
 import { registerAuth, registerRefresh } from './routes/auth'
@@ -29,18 +30,25 @@ import { startAiWorkers } from './ai/workers/bootstrap'
 
 async function connectMongo(): Promise<{ db: Db; mode: 'server' | 'ephemeral'; close: () => Promise<void> }> {
   if (process.env.NODE_ENV !== 'test' && process.env.MONGO_URL) {
-    try {
+    let failure: unknown
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
       const client = new MongoClient(process.env.MONGO_URL, {
         serverSelectionTimeoutMS: 15_000,
         connectTimeoutMS: 15_000,
       })
-      await client.connect()
-      await client.db().command({ ping: 1 })
-      const dbName = process.env.MONGO_URL.split('/').pop()?.split('?')[0] || 'somgov'
-      return { db: client.db(dbName || 'somgov'), mode: 'server', close: () => client.close() }
-    } catch (error) {
-      if (process.env.NODE_ENV === 'production') throw error
+      try {
+        await client.connect()
+        await client.db().command({ ping: 1 })
+        const dbName = process.env.MONGO_URL.split('/').pop()?.split('?')[0] || 'somgov'
+        return { db: client.db(dbName || 'somgov'), mode: 'server', close: () => client.close() }
+      } catch (error) {
+        failure = error
+        await client.close().catch(() => undefined)
+        console.warn(`MongoDB connection attempt ${attempt} of 5 failed`)
+      }
     }
+    // Never swap in an empty local database behind the operator's back: records would seem to vanish.
+    if (process.env.NODE_ENV === 'production' || process.env.ALLOW_EPHEMERAL_MONGO !== '1') throw failure
   }
   if (process.env.NODE_ENV === 'production') throw new Error('MONGO_URL is required in production')
   const { MongoMemoryServer } = await import('mongodb-memory-server')
@@ -119,7 +127,12 @@ export async function buildApp() {
   })
 
   await ensureIndexes(mongo.db)
-  if ((await mongo.db.collection('users').countDocuments()) === 0) await seed(mongo.db)
+  // Demo data is for the tests only. A real database gets the .env administrator, nothing invented.
+  if (process.env.NODE_ENV === 'test') {
+    if ((await mongo.db.collection('users').countDocuments()) === 0) await seed(mongo.db)
+  } else {
+    await syncAdminAccount(mongo.db)
+  }
 
   await registerAuth(app)
   await registerRefresh(app)
@@ -178,6 +191,7 @@ function registerSocket(app: FastifyInstance) {
 }
 
 function canSee(role: string, doc: { districts?: string[]; checkpointIds?: string[] }, channel: string, event: any) {
+  if (role === 'TRAFFIC_USER') return false // the Traffic page plays stored recordings only
   if (channel === 'traffic') return hasPermission(role as any, 'traffic:read') || role === 'PUBLIC'
   if (channel === 'carla-anpr') {
     return hasPermission(role as any, 'detection:read') || role === 'SUPER_ADMIN'

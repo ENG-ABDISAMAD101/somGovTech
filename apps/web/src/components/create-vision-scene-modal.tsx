@@ -41,9 +41,9 @@ export function CreateVisionSceneModal({
   open: boolean
   onOpenChange: (open: boolean) => void
   cameras: VisionCameraOption[]
-  /** Fired once storage confirmed the upload and the scene is READY. */
+  /** Fired once storage confirmed the upload and processing is queued. */
   onUploaded: (sceneId: string) => void
-  /** "Open Traffic" after success. */
+  /** "View progress" after success. */
   onViewScene: (sceneId: string) => void
 }) {
   const { api, token } = useApi()
@@ -56,6 +56,8 @@ export function CreateVisionSceneModal({
   const [error, setError] = useState('')
   const [sceneId, setSceneId] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  /** Kept after a failure so "Upload" continues from the parts already stored. */
+  const resumeRef = useRef<{ file: File; sceneId: string; plan: UploadPlan; done: Map<number, string> } | null>(null)
   const videoInputRef = useRef<HTMLInputElement>(null)
 
   const busy = phase === 'uploading'
@@ -84,6 +86,7 @@ export function CreateVisionSceneModal({
     setError('')
     setSceneId(null)
     setPhase('form')
+    resumeRef.current = null
   }, [open])
 
   useEffect(() => {
@@ -118,31 +121,39 @@ export function CreateVisionSceneModal({
     setPhase('uploading')
     abortRef.current = new AbortController()
     try {
-      const created = await api<{ scene: { id: string }; upload: UploadPlan }>('/vision/scenes', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: name.trim() || file.name,
-          cameraId,
-          cameraName: selectedCamera?.name,
-          fileName: file.name,
-          fileSize: file.size,
-          contentType: file.type || 'video/mp4',
-          hasEvents: false,
-        }),
-      })
-      setSceneId(created.scene.id)
+      let job = resumeRef.current?.file === file ? resumeRef.current : null
+      if (!job) {
+        const created = await api<{ scene: { id: string }; upload: UploadPlan }>('/vision/scenes', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: name.trim() || file.name,
+            cameraId,
+            cameraName: selectedCamera?.name,
+            fileName: file.name,
+            fileSize: file.size,
+            contentType: file.type || 'video/mp4',
+            hasEvents: false,
+            process: true,
+          }),
+        })
+        job = { file, sceneId: created.scene.id, plan: created.upload, done: new Map() }
+        resumeRef.current = job
+      }
+      setSceneId(job.sceneId)
       await uploadVisionScene({
         api,
         token,
-        sceneId: created.scene.id,
+        sceneId: job.sceneId,
         file,
-        plan: created.upload,
+        plan: job.plan,
+        done: job.done,
         signal: abortRef.current.signal,
         onProgress: setProgress,
       })
+      resumeRef.current = null
       setPhase('done')
       setProgress((prev) => (prev ? { ...prev, percent: 100, phase: 'saving' } : prev))
-      onUploaded(created.scene.id)
+      onUploaded(job.sceneId)
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setPhase('form')
@@ -151,7 +162,8 @@ export function CreateVisionSceneModal({
         return
       }
       setPhase('error')
-      setError(err instanceof Error ? err.message : 'Upload failed')
+      const reason = err instanceof Error ? err.message : 'Upload failed'
+      setError(`${reason.replace(/\.$/, '')}. Press Upload to continue where it stopped.`)
     }
   }
 
@@ -180,7 +192,7 @@ export function CreateVisionSceneModal({
             <p className="mt-1 text-[13px] leading-snug text-[#9ca3af]">
               {phase === 'uploading' || phase === 'done'
                 ? 'Keep this window open until the upload finishes.'
-                : 'Upload a prepared recording. The video is stored unchanged and no analysis runs.'}
+                : 'The original is stored unchanged. Vehicles are detected once, in the background.'}
             </p>
           </div>
           <button
@@ -267,7 +279,7 @@ export function CreateVisionSceneModal({
               </div>
               <p className="mt-3 text-[15px] font-semibold text-[#0a0a0a]">{file ? file.name : 'Drop MP4 / MOV here'}</p>
               <p className="mt-1 text-[13px] text-[#9ca3af]">
-                {file ? fmtBytes(file.size) : 'or click to choose the prepared video · stored unchanged'}
+                {file ? fmtBytes(file.size) : 'or click to choose a traffic recording · up to 30 minutes'}
               </p>
               <input
                 ref={videoInputRef}
@@ -318,7 +330,7 @@ export function CreateVisionSceneModal({
                   </p>
                 </div>
                 <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#52525b] ring-1 ring-[#E8E8E8]">
-                  {phase === 'done' ? 'Ready' : progress?.phase === 'saving' ? 'Saving' : 'Uploading'}
+                  {phase === 'done' ? 'Queued' : progress?.phase === 'saving' ? 'Saving' : 'Uploading'}
                 </span>
               </div>
 
@@ -326,7 +338,7 @@ export function CreateVisionSceneModal({
                 <div className="mb-1.5 flex items-center justify-between text-[12px] text-[#64748b]">
                   <span>
                     {phase === 'done'
-                      ? 'Stored unchanged — available on Traffic'
+                      ? 'Uploaded — detection is queued'
                       : progress?.phase === 'saving'
                         ? 'Saving scene record…'
                         : 'Uploading to storage…'}
@@ -379,7 +391,7 @@ export function CreateVisionSceneModal({
                   onClick={() => onViewScene(sceneId)}
                   className="flex h-12 flex-[1.4] items-center justify-center rounded-full bg-[#111827] text-[15px] font-semibold text-white transition hover:bg-black"
                 >
-                  Open Traffic
+                  View progress
                 </button>
               ) : null}
             </div>

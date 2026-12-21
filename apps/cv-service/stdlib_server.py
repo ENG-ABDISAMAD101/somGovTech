@@ -97,7 +97,7 @@ def _parse_multipart(body: bytes, content_type: str) -> dict[str, bytes]:
     return files
 
 
-def read_frame(file_bytes: bytes) -> dict:
+def read_frame(file_bytes: bytes, crop: bool = False) -> dict:
     suffix = ".jpg"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
         handle.write(file_bytes)
@@ -105,7 +105,7 @@ def read_frame(file_bytes: bytes) -> dict:
     try:
         from plate_vision import read_plates_from_path
 
-        detections, debug = read_plates_from_path(path, fast=True)
+        detections, debug = read_plates_from_path(path, fast=True, crop=crop)
         best = detections[0] if detections else None
         payload_dets = [
             {
@@ -215,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
             frame = files.get("file") or files.get("frame")
             if not frame:
                 return self._json(400, {"error": "file required"})
-            result = read_frame(frame)
+            result = read_frame(frame, crop=files.get("mode", b"").strip() == b"crop")
             if path == "/detect/upload":
                 return self._json(
                     200,

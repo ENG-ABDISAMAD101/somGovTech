@@ -8,8 +8,10 @@
  * - Progress is real bytes sent over the wire. Nothing is estimated or faked.
  */
 
-export const CONCURRENCY = 4
-const MAX_ATTEMPTS = 3
+export const CONCURRENCY = 2
+/** A weak link drops requests; each part gets several tries before the upload stops. */
+const MAX_ATTEMPTS = 8
+const MAX_BACKOFF_MS = 15000
 const PROGRESS_INTERVAL_MS = 120
 
 export type UploadPlan = {
@@ -112,14 +114,17 @@ export async function uploadVisionScene(opts: {
   plan: UploadPlan
   onProgress?: (p: UploadProgress) => void
   signal?: AbortSignal
+  /** Parts already stored (part number to ETag). Pass the same map again to resume. */
+  done?: Map<number, string>
 }): Promise<void> {
-  const { api, token, sceneId, file, eventsFile = null, plan, onProgress, signal } = opts
+  const { api, token, sceneId, file, eventsFile = null, plan, onProgress, signal, done = new Map() } = opts
   const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
   const totalBytes = file.size + (eventsFile?.size ?? 0)
   const sent = new Map<string, number>()
   const t0 = performance.now()
   let lastEmit = 0
   let relay = false
+  let directWorked = done.size > 0
 
   const abort = new AbortController()
   const onOuterAbort = () => abort.abort()
@@ -180,11 +185,12 @@ export async function uploadVisionScene(opts: {
         return { etag: res.etag, bodyText: res.bodyText }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') throw err
-        // A network failure is not retried here; the caller decides between direct and relay.
-        if (err instanceof NetworkError) throw err
         attempt += 1
-        if (attempt >= MAX_ATTEMPTS) throw err
-        await sleep(400 * 2 ** attempt)
+        // Storage that has never answered is probably blocked (CORS): give up early and relay.
+        const limit = err instanceof NetworkError && !directWorked && url.startsWith('http') && !url.startsWith(API) ? 3 : MAX_ATTEMPTS
+        if (attempt >= limit) throw err
+        await sleep(Math.min(MAX_BACKOFF_MS, 500 * 2 ** attempt))
+        if (abort.signal.aborted) throw new DOMException('Upload aborted', 'AbortError')
       }
     }
   }
@@ -197,8 +203,10 @@ export async function uploadVisionScene(opts: {
     if (plan.mode === 's3' && target.url) {
       try {
         result = await putWithRetry(key, body, target.url, directHeaders)
+        directWorked = true
       } catch (err) {
-        if (!(err instanceof NetworkError)) throw err
+        // Once direct upload has worked, a failure is the connection, and relaying would only be slower.
+        if (!(err instanceof NetworkError) || directWorked) throw err
         relay = true
         emit(true)
       }
@@ -229,7 +237,13 @@ export async function uploadVisionScene(opts: {
     if (abort.signal.aborted) throw new DOMException('Upload aborted', 'AbortError')
     const start = (part.partNumber - 1) * plan.partSize
     const blob = file.slice(start, Math.min(file.size, start + plan.partSize))
-    const etag = await send(`part-${part.partNumber}`, blob, part)
+    let etag = done.get(part.partNumber)
+    if (etag === undefined) {
+      etag = await send(`part-${part.partNumber}`, blob, part)
+      done.set(part.partNumber, etag)
+    } else {
+      sent.set(`part-${part.partNumber}`, blob.size)
+    }
     partResults.push({ partNumber: part.partNumber, etag })
   })
   if (eventsFile) {
@@ -250,8 +264,16 @@ export async function uploadVisionScene(opts: {
 
   emit(true, 'saving')
   partResults.sort((a, b) => a.partNumber - b.partNumber)
-  await api(`/vision/scenes/${sceneId}/upload/complete`, {
-    method: 'POST',
-    body: JSON.stringify({ parts: partResults }),
-  })
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await api(`/vision/scenes/${sceneId}/upload/complete`, {
+        method: 'POST',
+        body: JSON.stringify({ parts: partResults }),
+      })
+      return
+    } catch (err) {
+      if (attempt >= 4) throw err
+      await sleep(3000 * attempt)
+    }
+  }
 }
