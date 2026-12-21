@@ -1,0 +1,89 @@
+{
+  "city": "Mogadishu",
+  "country": "Somalia",
+  "center": [45.3182, 2.0469],
+  "note": "Schematic operations network for the SOMGOV demo. Not a survey and not a full OSM extract.",
+  "segments": [
+    {
+      "id": "seg-maka",
+      "name": "Maka al Mukarama",
+      "district": "Hodan",
+      "geometry": { "type": "LineString", "coordinates": [[45.3005, 2.037], [45.309, 2.0418], [45.3182, 2.0469], [45.3265, 2.0522], [45.334, 2.0575]] }
+    },
+    {
+      "id": "seg-airport",
+      "name": "Airport Road",
+      "district": "Wadajir",
+      "geometry": { "type": "LineString", "coordinates": [[45.3048, 2.0144], [45.3095, 2.028], [45.314, 2.038], [45.3182, 2.0469]] }
+    },
+    {
+      "id": "seg-warshadaha",
+      "name": "Warshadaha Road",
+      "district": "Wardhigley",
+      "geometry": { "type": "LineString", "coordinates": [[45.3182, 2.0469], [45.327, 2.0435], [45.336, 2.039], [45.345, 2.0345]] }
+    },
+    {
+      "id": "seg-industrial",
+      "name": "Industrial Road",
+      "district": "Dharkenley",
+      "geometry": { "type": "LineString", "coordinates": [[45.286, 2.052], [45.298, 2.0495], [45.308, 2.048], [45.3182, 2.0469]] }
+    },
+    {
+      "id": "seg-sayidka",
+      "name": "Sayidka",
+      "district": "Hodan",
+      "geometry": { "type": "LineString", "coordinates": [[45.3182, 2.0469], [45.3215, 2.056], [45.325, 2.064], [45.329, 2.072]] }
+    },
+    {
+      "id": "seg-jazeera",
+      "name": "Jazeera Road",
+      "district": "Kahda",
+      "geometry": { "type": "LineString", "coordinates": [[45.248, 1.998], [45.27, 2.006], [45.29, 2.012], [45.3048, 2.0144]] }
+    },
+    {
+      "id": "seg-october",
+      "name": "21 October",
+      "district": "Waberi",
+      "geometry": { "type": "LineString", "coordinates": [[45.308, 2.0395], [45.314, 2.0435], [45.3182, 2.0469], [45.324, 2.051]] }
+    },
+    {
+      "id": "seg-zoobe",
+      "name": "Zoobe",
+      "district": "Hodan",
+      "geometry": { "type": "LineString", "coordinates": [[45.312, 2.044], [45.3165, 2.0422], [45.321, 2.0404], [45.326, 2.0382]] }
+    },
+    {
+      "id": "seg-lido",
+      "name": "Lido",
+      "district": "Abdiaziz",
+      "geometry": { "type": "LineString", "coordinates": [[45.332, 2.039], [45.339, 2.046], [45.345, 2.053], [45.35, 2.06]] }
+    },
+    {
+      "id": "seg-wadajir",
+      "name": "Wadajir Inner",
+      "district": "Wadajir",
+      "geometry": { "type": "LineString", "coordinates": [[45.298, 2.028], [45.305, 2.034], [45.311, 2.039], [45.314, 2.042]] }
+    }
+  ],
+  "landmarks": [
+    { "id": "lm-km4", "name": "KM4", "coordinates": [45.3182, 2.0469] },
+    { "id": "lm-airport", "name": "Aden Adde Airport", "coordinates": [45.3048, 2.0144] },
+    { "id": "lm-bakara", "name": "Bakara", "coordinates": [45.3188, 2.0406] },
+    { "id": "lm-lido", "name": "Lido", "coordinates": [45.342, 2.05] },
+    { "id": "lm-villa", "name": "Villa Somalia", "coordinates": [45.338, 2.066] }
+  ],
+  "cameras": [
+    { "id": "cam-km4", "code": "CAM-KM4", "name": "KM4 North", "district": "Hodan", "address": "KM4 junction", "coordinates": [45.3182, 2.0469], "checkpointId": "cp-km4", "feedType": "recorded", "type": "checkpoint", "status": "online" },
+    { "id": "cam-maka", "code": "CAM-MAKA", "name": "Maka al Mukarama", "district": "Hodan", "address": "Maka al Mukarama", "coordinates": [45.309, 2.0418], "checkpointId": null, "feedType": "simulated", "type": "fixed", "status": "online" },
+    { "id": "cam-airport", "code": "CAM-AIR", "name": "Airport Gate", "district": "Wadajir", "address": "Airport Road gate", "coordinates": [45.3095, 2.028], "checkpointId": "cp-airport", "feedType": "live", "type": "checkpoint", "status": "online" },
+    { "id": "cam-bakara", "code": "CAM-BAK", "name": "Bakara Approach", "district": "Hodan", "address": "Bakara approach", "coordinates": [45.3188, 2.0406], "checkpointId": "cp-bakara", "feedType": "simulated", "type": "ptz", "status": "degraded" },
+    { "id": "cam-sayidka", "code": "CAM-SAY", "name": "Sayidka", "district": "Hodan", "address": "Sayidka", "coordinates": [45.3215, 2.056], "checkpointId": null, "feedType": "recorded", "type": "fixed", "status": "online" },
+    { "id": "cam-lido", "code": "CAM-LIDO", "name": "Lido", "district": "Abdiaziz", "address": "Lido road", "coordinates": [45.339, 2.046], "checkpointId": null, "feedType": "simulated", "type": "fixed", "status": "online" },
+    { "id": "cam-outage", "code": "CAM-OUT", "name": "Industrial Outage", "district": "Dharkenley", "address": "Industrial Road", "coordinates": [45.298, 2.0495], "checkpointId": null, "feedType": "live", "type": "fixed", "status": "offline" }
+  ],
+  "checkpoints": [
+    { "id": "cp-km4", "name": "KM4 Checkpoint", "district": "Hodan", "address": "KM4", "coordinates": [45.3184, 2.0471], "cameraIds": ["cam-km4"] },
+    { "id": "cp-airport", "name": "Airport Checkpoint", "district": "Wadajir", "address": "Airport Road", "coordinates": [45.3097, 2.0283], "cameraIds": ["cam-airport"] },
+    { "id": "cp-bakara", "name": "Bakara Checkpoint", "district": "Hodan", "address": "Bakara approach", "coordinates": [45.319, 2.0408], "cameraIds": ["cam-bakara"] }
+  ]
+}

@@ -1,0 +1,386 @@
+'use client'
+
+import { useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
+import {
+  Car,
+  CheckCircle2,
+  CircleHelp,
+  MapPinned,
+  Receipt,
+  Search,
+  ShieldAlert,
+} from 'lucide-react'
+import { toast } from 'sonner'
+import { FancySelect } from '@somgov/ui'
+import { API, useApi } from '@/lib/auth'
+import { useI18n } from '@/lib/i18n'
+
+type Assessment = {
+  id: string
+  vehicleId: string
+  amount: number
+  dueAt: string
+  period: string
+  source?: string
+}
+
+type Payment = {
+  id: string
+  vehicleId?: string
+  assessmentId: string
+  amount: number
+  verified?: boolean
+}
+
+type VehicleLite = {
+  id: string
+  plate?: { raw?: string }
+  district?: string
+  hasImage?: boolean
+}
+
+type TaxRow = {
+  id: string
+  vehicleId: string
+  plate: string
+  district: string
+  period: string
+  dueAt: string
+  status: 'GREEN' | 'RED' | 'GRAY'
+  hasImage?: boolean
+  source?: string
+}
+
+const STATUS_FILTERS = [
+  { value: 'all', label: 'All tax' },
+  { value: 'GREEN', label: 'Green' },
+  { value: 'RED', label: 'Red' },
+  { value: 'GRAY', label: 'Gray' },
+]
+
+function StatCard({
+  label,
+  value,
+  icon: Icon,
+  tone,
+}: {
+  label: string
+  value: number
+  icon: typeof Receipt
+  tone: 'white' | 'green' | 'amber' | 'blue' | 'rose'
+}) {
+  const tones = {
+    white: 'bg-white border-[#e2e8f0] text-[#0f172a]',
+    green: 'bg-[#f0fdf4] border-[#dcfce7] text-[#15803d]',
+    amber: 'bg-[#fffbeb] border-[#fef3c7] text-[#b45309]',
+    blue: 'bg-[#eff6ff] border-[#dbeafe] text-[#1d4ed8]',
+    rose: 'bg-[#fff1f2] border-[#ffe4e6] text-[#e11d48]',
+  }
+  return (
+    <article className={`rounded-2xl border p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${tones[tone]}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[13px] font-medium text-[#64748b]">{label}</p>
+          <p className="mt-3 text-[32px] font-semibold leading-none tracking-tight text-[#0f172a]">{value}</p>
+        </div>
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/80 text-current">
+          <Icon className="h-[18px] w-[18px]" strokeWidth={1.85} />
+        </span>
+      </div>
+    </article>
+  )
+}
+
+function VehicleThumb({ id, hasImage }: { id: string; hasImage?: boolean }) {
+  const { token } = useApi()
+  const [src, setSrc] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!hasImage || !token) {
+      setSrc(null)
+      return
+    }
+    let objectUrl: string | null = null
+    let cancelled = false
+    fetch(`${API}/vehicles/${id}/photo`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((response) => (response.ok ? response.blob() : null))
+      .then((blob) => {
+        if (!blob || cancelled) return
+        objectUrl = URL.createObjectURL(blob)
+        setSrc(objectUrl)
+      })
+      .catch(() => {
+        if (!cancelled) setSrc(null)
+      })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [id, hasImage, token])
+
+  if (!hasImage || !src) {
+    return (
+      <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#F1F5F9] text-[#94a3b8]">
+        <Car className="h-4 w-4" strokeWidth={1.75} />
+      </span>
+    )
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt="" className="h-11 w-11 rounded-xl object-cover ring-1 ring-[#e2e8f0]" />
+  )
+}
+
+function TaxPill({ status }: { status: TaxRow['status'] }) {
+  if (status === 'GREEN') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803d]">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+        Green
+      </span>
+    )
+  }
+  if (status === 'RED') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#e11d48]">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#e11d48]" />
+        Red
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748b]">
+      <span className="h-1.5 w-1.5 rounded-full bg-[#94a3b8]" />
+      Gray
+    </span>
+  )
+}
+
+function SkeletonTax() {
+  return (
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <div className="skeleton h-9 w-40" />
+        <div className="skeleton h-4 w-72" />
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="rounded-2xl border border-[#e2e8f0] bg-white p-5">
+            <div className="skeleton h-4 w-24" />
+            <div className="skeleton mt-6 h-9 w-16" />
+          </div>
+        ))}
+      </div>
+      <div className="skeleton h-64 w-full rounded-2xl" />
+    </div>
+  )
+}
+
+function deriveStatus(amount: number, amountPaid: number, verifiedPaid: number): TaxRow['status'] {
+  if (amount <= 0 && amountPaid <= 0) return 'GRAY'
+  if (amountPaid + 0.001 < amount) return 'RED'
+  if (verifiedPaid + 0.001 >= amount) return 'GREEN'
+  return 'GRAY'
+}
+
+export default function TaxPage() {
+  const { api } = useApi()
+  const { t } = useI18n()
+  const [rows, setRows] = useState<TaxRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [periodFilter, setPeriodFilter] = useState('all')
+
+  async function load() {
+    setLoading(true)
+    try {
+      const [assessBody, payBody, vehBody] = await Promise.all([
+        api<{ assessments: Assessment[] }>('/tax/assessments'),
+        api<{ payments: Payment[] }>('/tax/payments'),
+        api<{ vehicles: VehicleLite[] }>('/vehicles').catch(() => ({ vehicles: [] as VehicleLite[] })),
+      ])
+      const vehicleMap = new Map(vehBody.vehicles.map((vehicle) => [vehicle.id, vehicle]))
+      const payments = payBody.payments ?? []
+
+      const nextRows: TaxRow[] = (assessBody.assessments ?? []).map((assessment) => {
+        const related = payments.filter((payment) => payment.assessmentId === assessment.id)
+        const amountPaid = related.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
+        const verifiedPaid = related
+          .filter((payment) => payment.verified)
+          .reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
+        const vehicle = vehicleMap.get(assessment.vehicleId)
+        return {
+          id: assessment.id,
+          vehicleId: assessment.vehicleId,
+          plate: vehicle?.plate?.raw || assessment.vehicleId,
+          district: vehicle?.district || '—',
+          period: assessment.period,
+          dueAt: assessment.dueAt,
+          status: deriveStatus(Number(assessment.amount), amountPaid, verifiedPaid),
+          hasImage: Boolean(vehicle?.hasImage),
+          source: assessment.source,
+        }
+      })
+      setRows(nextRows)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load tax')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load()
+  }, [api])
+
+  const periodOptions = useMemo(() => {
+    const periods = [...new Set(rows.map((row) => row.period).filter(Boolean))].sort()
+    return [{ value: 'all', label: 'All periods' }, ...periods.map((period) => ({ value: period, label: period }))]
+  }, [rows])
+
+  const stats = useMemo(() => {
+    const green = rows.filter((row) => row.status === 'GREEN').length
+    const red = rows.filter((row) => row.status === 'RED').length
+    const gray = rows.filter((row) => row.status === 'GRAY').length
+    return { total: rows.length, green, red, gray }
+  }, [rows])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return rows.filter((row) => {
+      if (statusFilter !== 'all' && row.status !== statusFilter) return false
+      if (periodFilter !== 'all' && row.period !== periodFilter) return false
+      if (!q) return true
+      const hay = [row.plate, row.district, row.period, row.vehicleId, row.status].join(' ').toLowerCase()
+      return hay.includes(q)
+    })
+  }, [rows, query, statusFilter, periodFilter])
+
+  if (loading) return <SkeletonTax />
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-serif text-[40px] font-semibold leading-none tracking-tight text-[#0f172a]">
+            {t('nav.tax')}
+          </h1>
+          <p className="mt-3 max-w-xl text-[15px] text-[#64748b]">
+            Vehicle tax lights only — green, red, or gray. Tax stays separate from licence.
+          </p>
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Tax records" value={stats.total} icon={Receipt} tone="white" />
+        <StatCard label="Green" value={stats.green} icon={CheckCircle2} tone="green" />
+        <StatCard label="Red" value={stats.red} icon={ShieldAlert} tone="rose" />
+        <StatCard label="Gray" value={stats.gray} icon={CircleHelp} tone="amber" />
+      </div>
+
+      <div className="rounded-2xl border border-[#e2e8f0] bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94a3b8]" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search plate, district, period…"
+              className="h-10 w-full rounded-xl border border-[#e2e8f0] bg-[#F8FAFC] pl-9 pr-3 text-sm text-[#0f172a] outline-none transition placeholder:text-[#94a3b8] focus:border-[#cbd5e1] focus:bg-white"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <FancySelect
+              value={statusFilter}
+              onValueChange={setStatusFilter}
+              options={STATUS_FILTERS}
+              className="w-[140px]"
+            />
+            <FancySelect
+              value={periodFilter}
+              onValueChange={setPeriodFilter}
+              options={periodOptions}
+              className="w-[150px]"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-sm">
+            <thead className="border-b border-[#e2e8f0] bg-[#F8FAFC] text-[12px] font-semibold uppercase tracking-[0.06em] text-[#64748b]">
+              <tr>
+                <th className="px-4 py-3">Vehicle</th>
+                <th className="px-4 py-3">Period</th>
+                <th className="px-4 py-3">District</th>
+                <th className="px-4 py-3">Due</th>
+                <th className="px-4 py-3">Tax</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-[#94a3b8]">
+                    No tax records match these filters.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((row) => (
+                  <tr key={row.id} className="border-b border-[#f1f5f9] last:border-0 hover:bg-[#F8FAFC]/70">
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <VehicleThumb id={row.vehicleId} hasImage={row.hasImage} />
+                        <div className="min-w-0">
+                          <div className="font-semibold tracking-[0.12em] text-[#0f172a]">{row.plate}</div>
+                          {row.source ? (
+                            <div className="mt-0.5 text-[11px] uppercase tracking-[0.08em] text-[#94a3b8]">
+                              {row.source}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span className="inline-flex rounded-full bg-[#F1F5F9] px-2.5 py-1 text-xs font-medium text-[#334155]">
+                        {row.period}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 text-[#64748b]">{row.district}</td>
+                    <td className="px-4 py-3.5 text-[#64748b]">{String(row.dueAt).slice(0, 10)}</td>
+                    <td className="px-4 py-3.5">
+                      <TaxPill status={row.status} />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center justify-end">
+                        <Link
+                          href={`/vehicles/${row.vehicleId}`}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e2e8f0] bg-white px-2.5 text-xs font-semibold text-[#0f172a] transition hover:bg-[#F8FAFC]"
+                          title="Track vehicle"
+                        >
+                          <MapPinned className="h-3.5 w-3.5" strokeWidth={1.85} />
+                          Track
+                        </Link>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex items-center justify-between border-t border-[#e2e8f0] px-4 py-3 text-xs text-[#64748b]">
+          <span>
+            Showing {filtered.length} of {rows.length}
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+}

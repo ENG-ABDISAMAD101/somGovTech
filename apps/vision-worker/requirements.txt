@@ -1,0 +1,18 @@
+# CPU-first vision worker for SOMGOV Camera Vision
+ultralytics>=8.3.0
+opencv-python-headless>=4.8.0
+numpy>=1.24.0
+pillow>=10.0.0
+requests>=2.31.0
+# Prefer PaddleOCR when installable; EasyOCR is the fallback used by the worker.
+easyocr>=1.7.1
+torch>=2.0.0
+filterpy>=1.4.5
+scipy>=1.11.0
+lap>=0.5.12
+psutil>=5.9.0
+onnxruntime>=1.17.0
+onnx>=1.15.0
+imageio-ffmpeg>=0.5.1
+# Optional Intel acceleration — installed when available; worker falls back to ONNX/torch.
+# openvino>=2024.0.0

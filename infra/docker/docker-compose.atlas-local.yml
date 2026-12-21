@@ -1,0 +1,40 @@
+# Local MongoDB with Search + Vector Search (mongot bundled).
+# For SOMGOV AI hybrid retrieval development ONLY — not production.
+#
+# Requirements (MongoDB docs, self-managed Search):
+#   - Prefer this atlas-local image for local $search / $vectorSearch
+#   - Production self-hosted needs MongoDB Community 8.3+ replica set + mongot
+#
+# Usage (from repo root):
+#   docker compose -f infra/docker/docker-compose.atlas-local.yml up -d
+#   # then in .env:
+#   # MONGO_URL=mongodb://localhost:27017/somgov?directConnection=true
+#
+# Stop:
+#   docker compose -f infra/docker/docker-compose.atlas-local.yml down
+
+services:
+  mongo-atlas-local:
+    image: mongodb/mongodb-atlas-local:preview
+    hostname: mongo-atlas-local
+    ports:
+      - "27017:27017"
+    environment:
+      # Optional root user for local experiments; leave empty for open local access
+      MONGODB_INITDB_ROOT_USERNAME: ""
+      MONGODB_INITDB_ROOT_PASSWORD: ""
+    volumes:
+      - atlas_local_db:/data/db
+      - atlas_local_configdb:/data/configdb
+      - atlas_local_mongot:/data/mongot
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+volumes:
+  atlas_local_db:
+  atlas_local_configdb:
+  atlas_local_mongot:

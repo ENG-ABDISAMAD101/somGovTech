@@ -1,0 +1,27 @@
+node_modules
+.pnpm-store
+dist
+.next
+out
+coverage
+.env
+.env.local
+apps/web/.env.local
+*.log
+.DS_Store
+data/object-store
+data/backups
+data/whatsapp-session
+.wwebjs_auth
+.wwebjs_cache
+apps/cv-service/.venv
+apps/cv-service/__pycache__
+**/__pycache__
+**/*.pyc
+.python-version
+*.tsbuildinfo
+data/samples/generated
+
+# Python virtualenvs (local only)
+**/.venv/
+**/.venv310/

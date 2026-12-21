@@ -1,0 +1,6 @@
+Engine build: OK
+Smoke: PASSED
+Binary: d:\govtech\engines\mogadishu-sim\build\Release\mogadishu_sim.exe
+CCTV: http://127.0.0.1:5000 (recorded demo)
+Web: http://localhost:3000/traffic
+API: http://127.0.0.1:4000

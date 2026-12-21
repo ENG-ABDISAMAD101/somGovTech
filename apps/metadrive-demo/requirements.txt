@@ -1,0 +1,6 @@
+# Install into Python 3.10 (MetaDrive does not support 3.12+):
+#   py -3.10 -m venv D:\mdvenv
+#   D:\mdvenv\Scripts\python.exe -m pip install -r requirements.txt
+metadrive-simulator>=0.4.3
+Pillow>=10.0.0
+numpy>=1.24.0

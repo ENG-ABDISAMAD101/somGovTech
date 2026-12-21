@@ -1,0 +1,15 @@
+# Match CARLA server version. Prefer egg from:
+#   <CARLA>/PythonAPI/carla/dist/carla-0.9.15-py3.10-win-amd64.egg
+#   easy_install or: pip install <that.egg>
+# Do NOT mix carla 1.0 wheel with CARLA 0.9.15 server.
+
+numpy>=1.24,<2.1
+opencv-python-headless>=4.8,<4.11
+Flask>=3.0
+flask-cors>=4.0
+flask-sock>=0.7
+ultralytics>=8.1
+easyocr>=1.7
+lapx>=0.5
+filterpy>=1.4
+torch

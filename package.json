@@ -1,0 +1,28 @@
+{
+  "name": "somgov",
+  "private": true,
+  "version": "0.1.0",
+  "description": "SOMGOV — One Government. One Intelligent Platform for Mogadishu.",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @somgov/api --filter @somgov/web dev",
+    "dev:api": "pnpm --filter @somgov/api dev",
+    "dev:web": "pnpm --filter @somgov/web dev",
+    "test": "pnpm --filter @somgov/shared test && pnpm --filter @somgov/api test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "seed": "pnpm --filter @somgov/api seed",
+    "smoke": "node scripts/smoke.mjs",
+    "load": "node scripts/load-smoke.mjs",
+    "lint": "eslint ."
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^8.19.0",
+    "@typescript-eslint/parser": "^8.19.0",
+    "eslint": "^9.17.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3"
+  }
+}

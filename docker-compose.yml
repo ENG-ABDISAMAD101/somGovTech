@@ -1,0 +1,73 @@
+# SOMGOV AI hybrid retrieval: plain mongo:7 has no mongot.
+# For local $vectorSearch/$search use infra/docker/docker-compose.atlas-local.yml
+# and point MONGO_URL at it (or use Atlas cloud).
+
+services:
+  mongo:
+    image: mongo:7
+    ports: ["27017:27017"]
+    volumes: ["mongo_data:/data/db"]
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: somgov
+      MINIO_ROOT_PASSWORD: somgov-dev-secret
+    ports: ["9000:9000", "9001:9001"]
+    volumes: ["minio_data:/data"]
+  createbuckets:
+    image: minio/mc:latest
+    depends_on: [minio]
+    entrypoint: >
+      /bin/sh -c "
+      sleep 3;
+      mc alias set local http://minio:9000 somgov somgov-dev-secret;
+      mc mb -p local/somgov || true;
+      exit 0;
+      "
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:latest
+    command: osrm-routed --algorithm mld /data/placeholder.osrm
+    profiles: ["optional"]
+    ports: ["5000:5000"]
+    volumes: ["./infra/docker/osrm:/data"]
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.api
+    env_file: .env
+    environment:
+      MONGO_URL: mongodb://mongo:27017/somgov
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: somgov
+      S3_SECRET_KEY: somgov-dev-secret
+      S3_BUCKET: somgov
+      WEB_ORIGIN: http://localhost:3000
+      CV_SERVICE_URL: http://cv:8000
+    ports: ["4000:4000"]
+    depends_on: [mongo, redis, minio]
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.web
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_PUBLIC_WS_URL: ws://localhost:4000/ws
+    ports: ["3000:3000"]
+    depends_on: [api]
+  cv:
+    build:
+      context: ./apps/cv-service
+    environment:
+      API_URL: http://api:4000
+      CV_INGEST_TOKEN: ${CV_INGEST_TOKEN:-dev-cv-ingest-token}
+    ports: ["8000:8000"]
+    depends_on: [api]
+
+volumes:
+  mongo_data:
+  minio_data:
