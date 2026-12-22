@@ -63,6 +63,40 @@ export async function registerRecords(app: FastifyInstance) {
       .send(buffer)
   })
 
+  app.get('/vehicles/:id/owner-avatar', read, async (req, reply) => {
+    const vehicle = await mustVehicle(app, (req.params as { id: string }).id)
+    if (req.authUser!.role === 'TRAFFIC_USER') assertScope(req.authUser!, { district: vehicle.district })
+    const owner = vehicle.ownerId ? await app.db.collection('vehicleOwners').findOne({ _id: vehicle.ownerId }) : null
+    if (!owner?.avatarKey) throw new HttpError(404, 'No avatar', 'NOT_FOUND')
+    const buffer = await app.storage.get(owner.avatarKey)
+    return reply
+      .header('Cache-Control', 'private, max-age=300')
+      .type(owner.avatarContentType || 'image/png')
+      .send(buffer)
+  })
+
+  app.post('/vehicles/:id/owner-avatar', write, async (req) => {
+    const vehicle = await mustVehicle(app, (req.params as { id: string }).id)
+    if (req.authUser!.role === 'TRAFFIC_USER') assertScope(req.authUser!, { district: vehicle.district })
+    if (!vehicle.ownerId) throw new HttpError(400, 'Vehicle has no owner', 'VALIDATION')
+    let image: { mimetype: string; buffer: Buffer } | null = null
+    for await (const part of req.parts()) {
+      if (part.type === 'file' && part.fieldname === 'image') {
+        const buffer = await part.toBuffer()
+        if (buffer.length) image = { mimetype: part.mimetype || 'image/png', buffer }
+      }
+    }
+    if (!image) throw new HttpError(400, 'Upload an image file', 'VALIDATION')
+    if (!image.mimetype.startsWith('image/')) throw new HttpError(400, 'Upload an image file', 'VALIDATION')
+    const avatarKey = `owners/${String(vehicle.ownerId)}/avatar`
+    await app.storage.put(avatarKey, image.buffer, image.mimetype)
+    await app.db.collection('vehicleOwners').updateOne(
+      { _id: vehicle.ownerId },
+      { $set: { avatarKey, avatarContentType: image.mimetype } },
+    )
+    return { ok: true, avatarKey }
+  })
+
   app.post('/vehicles', write, async (req) => {
     const contentType = String(req.headers['content-type'] ?? '')
     let payload: unknown = req.body

@@ -19,7 +19,7 @@ export async function syncAdminAccount(db: Db) {
       _id: `user-${randomUUID()}` as never,
       name: process.env.ADMIN_NAME || 'Administrator',
       email,
-      role: 'SUPER_ADMIN',
+      role: 'ADMIN',
       districts: [],
       checkpointIds: [],
       ministryIds: [],

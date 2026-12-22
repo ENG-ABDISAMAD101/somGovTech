@@ -14,6 +14,7 @@ import {
   Search,
   ShieldAlert,
   Upload,
+  User,
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -134,6 +135,43 @@ function TaxPill({ status }: { status?: string }) {
       Gray
     </span>
   )
+}
+
+function OwnerAvatar({ id }: { id: string }) {
+  const { token } = useApi()
+  const [src, setSrc] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!token) return
+    let objectUrl: string | null = null
+    let cancelled = false
+    fetch(`${API}/vehicles/${id}/owner-avatar`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((response) => (response.ok ? response.blob() : null))
+      .then((blob) => {
+        if (!blob || cancelled) return
+        objectUrl = URL.createObjectURL(blob)
+        setSrc(objectUrl)
+      })
+      .catch(() => {
+        if (!cancelled) setSrc(null)
+      })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [id, token])
+
+  if (!src) {
+    return (
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F1F5F9] text-[#94a3b8]">
+        <User className="h-4 w-4" strokeWidth={1.75} />
+      </span>
+    )
+  }
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt="" className="h-8 w-8 shrink-0 rounded-full bg-[#F1F5F9] object-cover" />
 }
 
 function VehicleThumb({ id, hasImage }: { id: string; hasImage?: boolean }) {
@@ -711,9 +749,12 @@ export default function VehiclesPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3.5">
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-[#0f172a]">{row.owner?.name || '—'}</div>
-                        <div className="truncate text-xs text-[#64748b]">{row.owner?.phone || '—'}</div>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <OwnerAvatar id={row.id} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[#0f172a]">{row.owner?.name || '—'}</div>
+                          <div className="truncate text-xs text-[#64748b]">{row.owner?.phone || '—'}</div>
+                        </div>
                       </div>
                     </td>
                     <td className="px-4 py-3.5">
