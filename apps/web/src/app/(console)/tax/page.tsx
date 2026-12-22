@@ -1,12 +1,10 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import Link from 'next/link'
 import {
   Car,
   CheckCircle2,
   CircleHelp,
-  MapPinned,
   Receipt,
   Search,
   ShieldAlert,
@@ -50,7 +48,6 @@ type TaxRow = {
   dueAt: string
   status: 'GREEN' | 'RED' | 'GRAY'
   hasImage?: boolean
-  source?: string
 }
 
 const STATUS_FILTERS = [
@@ -210,7 +207,9 @@ export default function TaxPage() {
       const vehicleMap = new Map(vehBody.vehicles.map((vehicle) => [vehicle.id, vehicle]))
       const payments = payBody.payments ?? []
 
-      const nextRows: TaxRow[] = (assessBody.assessments ?? []).map((assessment) => {
+      const nextRows: TaxRow[] = (assessBody.assessments ?? [])
+        .filter((assessment) => vehicleMap.has(assessment.vehicleId))
+        .map((assessment) => {
         const related = payments.filter((payment) => payment.assessmentId === assessment.id)
         const amountPaid = related.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
         const verifiedPaid = related
@@ -220,13 +219,12 @@ export default function TaxPage() {
         return {
           id: assessment.id,
           vehicleId: assessment.vehicleId,
-          plate: vehicle?.plate?.raw || assessment.vehicleId,
+          plate: vehicle?.plate?.raw || '—',
           district: vehicle?.district || '—',
           period: assessment.period,
           dueAt: assessment.dueAt,
           status: deriveStatus(Number(assessment.amount), amountPaid, verifiedPaid),
           hasImage: Boolean(vehicle?.hasImage),
-          source: assessment.source,
         }
       })
       setRows(nextRows)
@@ -324,13 +322,12 @@ export default function TaxPage() {
                 <th className="px-4 py-3">District</th>
                 <th className="px-4 py-3">Due</th>
                 <th className="px-4 py-3">Tax</th>
-                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-[#94a3b8]">
+                  <td colSpan={5} className="px-4 py-12 text-center text-[#94a3b8]">
                     No tax records match these filters.
                   </td>
                 </tr>
@@ -341,12 +338,9 @@ export default function TaxPage() {
                       <div className="flex items-center gap-3">
                         <VehicleThumb id={row.vehicleId} hasImage={row.hasImage} />
                         <div className="min-w-0">
-                          <div className="font-semibold tracking-[0.12em] text-[#0f172a]">{row.plate}</div>
-                          {row.source ? (
-                            <div className="mt-0.5 text-[11px] uppercase tracking-[0.08em] text-[#94a3b8]">
-                              {row.source}
-                            </div>
-                          ) : null}
+                          <span className="inline-flex rounded-md border-2 border-[#0f172a] bg-white px-2 py-0.5 font-mono text-[13px] font-bold tracking-[0.14em] text-[#0f172a] shadow-[0_1px_0_#0f172a]">
+                            {row.plate}
+                          </span>
                         </div>
                       </div>
                     </td>
@@ -359,18 +353,6 @@ export default function TaxPage() {
                     <td className="px-4 py-3.5 text-[#64748b]">{String(row.dueAt).slice(0, 10)}</td>
                     <td className="px-4 py-3.5">
                       <TaxPill status={row.status} />
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="flex items-center justify-end">
-                        <Link
-                          href={`/vehicles/${row.vehicleId}`}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e2e8f0] bg-white px-2.5 text-xs font-semibold text-[#0f172a] transition hover:bg-[#F8FAFC]"
-                          title="Track vehicle"
-                        >
-                          <MapPinned className="h-3.5 w-3.5" strokeWidth={1.85} />
-                          Track
-                        </Link>
-                      </div>
                     </td>
                   </tr>
                 ))

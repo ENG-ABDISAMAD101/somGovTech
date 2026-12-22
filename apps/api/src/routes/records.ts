@@ -33,7 +33,7 @@ export async function registerRecords(app: FastifyInstance) {
     if (req.authUser!.role === 'TRAFFIC_USER' && req.authUser!.districts.length) {
       filter.district = { $in: req.authUser!.districts }
     }
-    const vehicles = await app.db.collection('vehicles').find(filter).limit(100).toArray()
+    const vehicles = await app.db.collection('vehicles').find(filter).limit(1000).toArray()
     return { vehicles: await Promise.all(vehicles.map((vehicle) => presentVehicle(app.db, vehicle, req.authUser!))) }
   })
 
