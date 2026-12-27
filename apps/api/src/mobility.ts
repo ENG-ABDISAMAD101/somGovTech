@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { Db } from 'mongodb'
-import { forecastSeries, observationFromCounts, scoreToLevel, type DataSource } from '@somgov/shared'
+import { forecastSeries, type DataSource } from '@somgov/shared'
 import type { FastifyInstance } from 'fastify'
 import { writeAudit } from './audit'
 import { currentLicense, rollupTax } from './domain'
 import { HttpError } from './http'
-import { maybeAlertTaxDueWhatsApp } from './ultramsg'
+import { maybeAlertTaxDue } from './tax-alerts'
 
 export async function ingestDetection(
   app: FastifyInstance,
@@ -93,9 +93,9 @@ export async function ingestDetection(
   await app.bus.publish('alerts', note)
   await writeAudit(app.db, actor, { action: 'detection:create', resource: 'cameraDetection', resourceId: id, after: detection }, ip)
 
-  // Live + Traffic (recorded): tax RED → WhatsApp + checkpoint. Simulated/demo never.
+  // Live + Traffic (recorded): tax RED → in-app checkpoint reminder only. Simulated/demo never.
   if (taxStatus === 'RED' && vehicle && (input.source === 'live' || input.source === 'recorded')) {
-    void maybeAlertTaxDueWhatsApp(app.db, {
+    void maybeAlertTaxDue(app.db, {
       plateRaw: input.plateRaw,
       plateNormalized: normalized,
       taxStatus,
@@ -200,45 +200,6 @@ export async function findRoute(db: Db, origin: [number, number], destination: [
     engine: 'demo-graph',
     note: 'Demo routing graph of major Mogadishu roads. Connect OSRM for the full network.',
   }
-}
-
-export function startSimulator(app: FastifyInstance) {
-  const timer = setInterval(async () => {
-    try {
-      const settings = await app.db.collection('settings').findOne({ _id: 'system' })
-      if (settings && settings.trafficSimulator === false) return
-      const segments = await app.db.collection('roadSegments').find().toArray()
-      for (const segment of segments) {
-        const wobble = Math.sin(Date.now() / 20000 + segment.name.length) * 0.08
-        const score = Math.min(1, Math.max(0, Number(segment.baseScore ?? 0.3) + wobble))
-        const counts = {
-          car: 8 + Math.round(score * 18),
-          motorcycle: 4 + Math.round(score * 10),
-          bajaj: 3 + Math.round(score * 8),
-          bus: Math.round(score * 4),
-          truck: Math.round(score * 3),
-        }
-        const metrics = observationFromCounts(counts, Math.round(score * 24))
-        const observation = {
-          _id: randomUUID(),
-          segmentId: segment._id,
-          counts,
-          density: metrics.density,
-          queueLength: metrics.queueLength,
-          congestion: scoreToLevel(score),
-          score,
-          timestamp: new Date().toISOString(),
-          source: 'simulated' as const,
-        }
-        await app.db.collection('trafficObservations').insertOne(observation)
-        await app.bus.publish('traffic', observation)
-      }
-    } catch (error) {
-      app.log.error(error)
-    }
-  }, 8000)
-  timer.unref?.()
-  return () => clearInterval(timer)
 }
 
 export async function forecastSegment(db: Db, segmentId: string) {

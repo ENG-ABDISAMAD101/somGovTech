@@ -244,7 +244,7 @@ function SkeletonVehicles() {
 const emptyForm = {
   plate: '',
   category: 'car' as string,
-  district: DISTRICTS[0] ?? 'Hodan',
+  district: (DISTRICTS[0] ?? 'Hodan') as string,
   ownerName: '',
   phone: '',
 }
@@ -277,7 +277,7 @@ export default function VehiclesPage() {
   const [editForm, setEditForm] = useState({
     plate: '',
     category: 'car',
-    district: DISTRICTS[0] ?? 'Hodan',
+    district: (DISTRICTS[0] ?? 'Hodan') as string,
     ownerName: '',
     phone: '',
     taxStatus: 'GRAY',

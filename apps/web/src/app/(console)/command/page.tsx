@@ -7,7 +7,6 @@ import {
   ArrowUpRight,
   Car,
   Cctv,
-  FileText,
   MapPin,
   Radio,
   Shield,
@@ -23,7 +22,6 @@ type Overview = {
   camerasOffline?: number
   incidents?: number
   checkpoints?: number
-  documents?: number
   users?: number
 }
 
@@ -181,14 +179,6 @@ export default function CommandPage() {
       tone: 'amber' as const,
       href: '/checkpoints',
       hint: 'Active posts',
-    },
-    {
-      label: 'Documents',
-      value: data.documents ?? 0,
-      icon: FileText,
-      tone: 'white' as const,
-      href: '/documents',
-      hint: 'Knowledge base',
     },
     ...(data.users !== undefined
       ? [

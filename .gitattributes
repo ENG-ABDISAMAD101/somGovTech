@@ -1,0 +1,2 @@
+# The repository stores CRLF line endings. Treat a CR before the line feed as normal for `git diff --check`.
+* whitespace=cr-at-eol

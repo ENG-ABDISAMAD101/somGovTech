@@ -25,7 +25,12 @@ import { presentVehiclesLive } from '../domain'
 import { assertScope, requirePermission, requireUser } from '../guard'
 import { HttpError, parse, pub, repoRoot } from '../http'
 import { findRoute, forecastSegment, ingestDetection } from '../mobility'
-import { taxAlertOnCooldown } from '../ultramsg'
+import { taxAlertOnCooldown } from '../tax-alerts'
+
+/** Newest-first ordering key for alert feed rows. */
+function alertTime(row: Record<string, unknown>) {
+  return String(row.at || row.timestamp || '')
+}
 
 const MOGADISHU_BBOX = { west: 45.22, south: 1.96, east: 45.4, north: 2.12 }
 
@@ -299,7 +304,7 @@ export async function registerMobility(app: FastifyInstance) {
       if (error) throw new HttpError(400, `${String(user._id)}: ${error}`, 'VALIDATION')
     }
     await app.db.collection('users').updateMany({ _id: { $in: wanted } }, { $addToSet: { checkpointIds: id } })
-    await app.db.collection('users').updateMany({ checkpointIds: id, _id: { $nin: wanted } }, { $pull: { checkpointIds: id } })
+    await app.db.collection<{ _id: string; loginHistory: unknown[]; checkpointIds: string[] }>('users').updateMany({ checkpointIds: id, _id: { $nin: wanted } }, { $pull: { checkpointIds: id } })
     await audit(req, { action: 'checkpoint:users', resource: 'checkpoint', resourceId: id, after: { userIds: wanted } })
     return { id, userIds: wanted }
   })
@@ -410,7 +415,7 @@ export async function registerMobility(app: FastifyInstance) {
         notice: NOT_A_VIOLATION,
       })),
     ]
-      .sort((a, b) => String(b.at || b.timestamp || '').localeCompare(String(a.at || a.timestamp || '')))
+      .sort((a, b) => alertTime(b).localeCompare(alertTime(a)))
       .slice(0, 40)
     return {
       checkpoint: pub(checkpoint),
@@ -572,12 +577,6 @@ export async function registerMobility(app: FastifyInstance) {
     return { sessions: rows.map((row) => pub(row)) }
   })
 
-  app.post('/traffic/simulator', { preHandler: requirePermission('system:manage') }, async (req) => {
-    const running = Boolean((req.body as { running?: boolean }).running)
-    await app.db.collection('settings').updateOne({ _id: 'system' }, { $set: { trafficSimulator: running } }, { upsert: true })
-    return { running, source: 'simulated' }
-  })
-
   app.post('/traffic/route', { preHandler: requirePermission('traffic:read') }, async (req) => {
     const body = parse(routeSchema, req.body)
     return findRoute(app.db, body.origin, body.destination)
@@ -719,14 +718,14 @@ export async function registerMobility(app: FastifyInstance) {
           }
         : null)
 
-    // Live only: tax RED locks → ingest (WhatsApp owner + checkpoint alert). Cooldown avoids frame spam.
+    // Live only: tax RED locks → ingest (in-app checkpoint reminder; no external message). Cooldown avoids frame spam.
     const liveCameraId = process.env.LIVE_TAX_ALERT_CAMERA_ID || 'cam-airport'
     const redPlates = new Set<string>()
     for (const row of detections) {
       if (row.taxStatus !== 'RED' || !row.found || !row.vehicle) continue
       const key = row.plate.toUpperCase().replace(/[^A-Z0-9]/g, '')
       if (!key || redPlates.has(key) || taxAlertOnCooldown(key)) continue
-      // Crop reads are quick and frequent; only a near-certain one may message an owner
+      // Crop reads are quick and frequent; only a near-certain one may raise a checkpoint reminder
       if (crop && row.ocrConfidence < 0.9) continue
       redPlates.add(key)
       const category = String((row.vehicle as { category?: string }).category || 'car')

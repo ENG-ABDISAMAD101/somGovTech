@@ -4,23 +4,19 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Building2,
   Car,
   Cctv,
   Eye,
-  FileText,
   LayoutDashboard,
   LogOut,
   Menu,
   Map,
-  MessageCircle,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   ScanLine,
   ScrollText,
   Search,
-  ScanSearch,
   Shield,
   Sun,
   Users,
@@ -55,14 +51,10 @@ const operations: NavItem[] = [
   { href: '/checkpoints', key: 'nav.checkpoints', permission: 'checkpoint:read', icon: Shield },
   { href: '/cameras', key: 'nav.cameras', permission: 'camera:view', icon: Cctv },
   { href: '/camera-vision', key: 'nav.cameraVision', permission: 'camera:view', icon: Eye },
-  { href: '/violations', key: 'nav.violations', permission: 'camera:view', icon: ScanSearch },
   { href: '/live', key: 'nav.live', permission: 'camera:view', icon: ScanLine },
 ]
 
 const government: NavItem[] = [
-  { href: '/documents', key: 'nav.documents', permission: 'document:read', icon: FileText },
-  { href: '/ministries', key: 'nav.ministries', permission: 'assistant:use', icon: Building2 },
-  { href: '/whatsapp', key: 'nav.whatsapp', permission: 'assistant:use', icon: MessageCircle },
   { href: '/audit', key: 'nav.audit', permission: 'audit:read', icon: ScrollText },
 ]
 
@@ -261,8 +253,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
     else if (q.includes('traffic') || q.includes('map')) router.push('/traffic')
     else     if (q.includes('live') || q.includes('scan')) router.push('/live')
     else if (q.includes('camera') || q.includes('cctv')) router.push('/cameras')
-    else if (q.includes('doc')) router.push('/documents')
-    else if (q.includes('ministr')) router.push('/ministries')
     else if (q.includes('user')) router.push('/users')
     else router.push('/command')
   }

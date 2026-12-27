@@ -474,7 +474,7 @@ export async function registerRecords(app: FastifyInstance) {
     const id = randomUUID()
     const inspection = { _id: id, ...body, by: req.authUser!.id, at: new Date().toISOString(), source: 'live' }
     await app.db.collection('inspections').insertOne(inspection)
-    await app.db.collection('vehicles').updateOne({ _id: body.vehicleId }, { $push: { inspectionRefs: id } })
+    await app.db.collection<{ _id: string; inspectionRefs: string[] }>('vehicles').updateOne({ _id: body.vehicleId }, { $push: { inspectionRefs: id } })
     await audit(req, { action: 'inspection:create', resource: 'inspection', resourceId: id })
     return pub(inspection)
   })
@@ -529,7 +529,7 @@ async function statusChange(app: FastifyInstance, req: any, status: 'active' | '
   const body = parse(reasonSchema, req.body)
   const before = await mustVehicle(app, id)
   const entry = { at: new Date().toISOString(), action: status === 'active' ? 'activated' : 'suspended', by: req.authUser.id, reason: body.reason }
-  await app.db.collection('vehicles').updateOne(
+  await app.db.collection<{ _id: string; registrationHistory: unknown[] }>('vehicles').updateOne(
     { _id: id },
     { $set: { status, updatedAt: entry.at }, $push: { registrationHistory: entry } },
   )

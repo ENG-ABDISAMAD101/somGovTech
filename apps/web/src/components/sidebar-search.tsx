@@ -16,11 +16,7 @@ const KEYWORDS: Record<string, string> = {
   '/checkpoints': 'post due plates',
   '/cameras': 'cctv',
   '/camera-vision': 'cctv analysis',
-  '/violations': 'cases crimes court upload',
   '/live': 'scan plate webcam',
-  '/documents': 'files knowledge',
-  '/ministries': 'government departments',
-  '/whatsapp': 'message chat',
   '/audit': 'logs history',
 }
 

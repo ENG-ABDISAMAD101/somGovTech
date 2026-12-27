@@ -1,4 +1,5 @@
 import Redis from 'ioredis'
+import { isDemoMode } from './test-env'
 
 export interface EventBus {
   mode: 'server' | 'memory'
@@ -8,7 +9,7 @@ export interface EventBus {
 
 export async function createBus(): Promise<EventBus> {
   const url = process.env.REDIS_URL
-  if (url && process.env.NODE_ENV !== 'test') {
+  if (url && process.env.NODE_ENV !== 'test' && !isDemoMode()) {
     try {
       const pub = new Redis(url, { connectTimeout: 1500, maxRetriesPerRequest: 1, lazyConnect: true })
       const sub = new Redis(url, { connectTimeout: 1500, maxRetriesPerRequest: 1, lazyConnect: true })

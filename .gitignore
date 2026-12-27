@@ -9,6 +9,8 @@ coverage
 apps/web/.env.local
 *.log
 .DS_Store
+data/demo
+data/mongo-ephemeral
 data/object-store
 data/backups
 data/whatsapp-session

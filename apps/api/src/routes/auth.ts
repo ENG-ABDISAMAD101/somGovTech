@@ -25,14 +25,14 @@ export async function registerAuth(app: FastifyInstance) {
     const valid = doc ? await verifyPassword(body.password, doc.passwordHash) : false
     if (!doc || !valid || doc.disabled) {
       if (doc) {
-        await app.db.collection('users').updateOne(
+        await app.db.collection<{ _id: string; loginHistory: unknown[]; checkpointIds: string[] }>('users').updateOne(
           { _id: doc._id },
           { $push: { loginHistory: { $each: [{ at: new Date().toISOString(), ip: req.ip, success: false }], $slice: -20 } } },
         )
       }
       throw new HttpError(401, 'Email or password is wrong.', 'UNAUTHORIZED')
     }
-    await app.db.collection('users').updateOne(
+    await app.db.collection<{ _id: string; loginHistory: unknown[]; checkpointIds: string[] }>('users').updateOne(
       { _id: doc._id },
       { $push: { loginHistory: { $each: [{ at: new Date().toISOString(), ip: req.ip, success: true }], $slice: -20 } } },
     )

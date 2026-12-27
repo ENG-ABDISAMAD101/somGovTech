@@ -26,7 +26,7 @@ import {
   type CompletedPart,
   type MultipartSession,
 } from '../storage'
-import { maybeAlertTaxDueWhatsApp, taxAlertOnCooldown } from '../ultramsg'
+import { maybeAlertTaxDue, taxAlertOnCooldown } from '../tax-alerts'
 import { streamFetch, streamUnavailableError } from '../vision-stream'
 
 const createSceneSchema = z.object({
@@ -110,6 +110,13 @@ async function readEventsFile(app: FastifyInstance, key: string, sceneCameraId: 
     )
   }
   return file
+}
+
+/** Reads a scene that was just written; a missing row is reported as 404 instead of crashing the presenter. */
+async function loadScene(app: FastifyInstance, id: string) {
+  const doc = await app.db.collection('visionScenes').findOne({ _id: id })
+  if (!doc) throw new HttpError(404, 'Scene not found', 'NOT_FOUND')
+  return doc
 }
 
 function presentScene(doc: Record<string, any>) {
@@ -247,7 +254,7 @@ export async function registerVision(app: FastifyInstance) {
     }
     const ext = body.fileName.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'
     const contentType =
-      body.contentType.includes('quicktime') || ext === 'mov' ? 'video/quicktime' : 'video/mp4'
+      (body.contentType ?? '').includes('quicktime') || ext === 'mov' ? 'video/quicktime' : 'video/mp4'
     const sceneId = `vscn-${randomUUID()}`
     const key = `videos/${sceneId}/original.${ext}`
     const stamped = new Date().toISOString()
@@ -336,7 +343,7 @@ export async function registerVision(app: FastifyInstance) {
       : null
 
     return {
-      scene: presentScene(await app.db.collection('visionScenes').findOne({ _id: sceneId })),
+      scene: presentScene(await loadScene(app, sceneId)),
       upload: {
         uploadId: session.uploadId,
         key,
@@ -555,7 +562,7 @@ export async function registerVision(app: FastifyInstance) {
       )
     }
     const jobId = await enqueueJob(app, id)
-    return { jobId, scene: presentScene(await app.db.collection('visionScenes').findOne({ _id: id })) }
+    return { jobId, scene: presentScene(await loadScene(app, id)) }
   })
 
   app.delete('/vision/scenes/:id', manage, async (req) => {
@@ -838,13 +845,13 @@ export async function registerVision(app: FastifyInstance) {
         'vision.tax-lookup',
       )
 
-      // Traffic / ops feed: RED → WhatsApp + checkpoint (cooldown; not a violation)
+      // Traffic / ops feed: RED → in-app checkpoint reminder (cooldown; not a violation; no external message)
       if (found && taxStatus === 'RED' && vehicleId && row.plate) {
         const key = normalizePlate(row.plate)
         if (key && !alerted.has(key) && !taxAlertOnCooldown(key)) {
           alerted.add(key)
           const plateRaw = formatPlate(row.plate)
-          void maybeAlertTaxDueWhatsApp(app.db, {
+          void maybeAlertTaxDue(app.db, {
             plateRaw,
             plateNormalized: key,
             taxStatus: 'RED',
@@ -1471,7 +1478,7 @@ export async function registerVision(app: FastifyInstance) {
       resourceId: body.sceneId,
       meta: { restored: Boolean(existing), totalVehicles: meta.totalVehicles },
     })
-    return { scene: presentScene(await app.db.collection('visionScenes').findOne({ _id: body.sceneId })) }
+    return { scene: presentScene(await loadScene(app, body.sceneId)) }
   })
 
   /** Cleanup abandoned multipart uploads older than 24h. */

@@ -19,6 +19,7 @@ import {
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { repoRoot } from './http'
+import { demoRoot, isDemoMode, testRoot } from './test-env'
 
 export type CompletedPart = { partNumber: number; etag: string }
 
@@ -374,10 +375,15 @@ function s3Storage(client: S3Client, bucket: string): ObjectStorage {
 
 /** Files on this machine's disk. The vision worker writes copies here, which are far quicker to serve. */
 export function createDiskCache(): ObjectStorage {
+  if (process.env.NODE_ENV === 'test') return local(path.join(testRoot(), 'object-store'))
+  if (isDemoMode()) return local(path.join(demoRoot(), 'object-store'))
   return local(path.join(repoRoot(), 'data', 'object-store'))
 }
 
 export async function createStorage(): Promise<ObjectStorage> {
+  // Tests always use a disposable temp folder and never reach S3, whatever the environment holds.
+  if (process.env.NODE_ENV === 'test') return local(path.join(testRoot(), 'object-store'))
+  if (isDemoMode()) return local(path.join(demoRoot(), 'object-store'))
   const fallback = local(path.join(repoRoot(), 'data', 'object-store'))
   if (!process.env.S3_ENDPOINT || !process.env.S3_ACCESS_KEY || !process.env.S3_SECRET_KEY) return fallback
   const bucket = process.env.S3_BUCKET || 'somgov'

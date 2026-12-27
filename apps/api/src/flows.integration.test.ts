@@ -76,49 +76,12 @@ describe('connected SOMGOV flows', () => {
     assert.equal(outage.statusCode, 409)
   })
 
-  it('keeps plates off the public traffic feed', async () => {
-    const response = await app.inject({ method: 'GET', url: '/public/traffic' })
-    assert.equal(response.statusCode, 200)
-    assert.equal(response.body.includes('MGD'), false)
-    assert.equal(response.body.includes('Amina'), false)
-  })
-
-  it('answers a Somali finance question from finance only', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/public/chat',
-      payload: { message: 'Waa maxay muddada canshuurta baabuurka?', ministryId: 'min-finance' },
-    })
-    const body = response.json()
-    assert.equal(response.statusCode, 200, response.body)
-    assert.match(body.text, /12 bilood/)
-    assert.equal(body.text.includes('caafimaadka'), false)
-    assert.equal(body.citations[0].ministryId, 'min-finance')
-  })
-
-  it('requires WhatsApp identity verification before a tax record', async () => {
-    const first = await app.inject({
-      method: 'POST',
-      url: '/whatsapp/inbound',
-      headers: { authorization: `Bearer ${await login('super@somgov.so')}` },
-      payload: { from: '252611199001', body: 'What is the tax status of MGD4821?' },
-    })
-    assert.equal(first.statusCode, 200, first.body)
-    assert.equal(first.json().reply.includes('GREEN'), false)
-    const second = await app.inject({
-      method: 'POST',
-      url: '/whatsapp/inbound',
-      headers: { authorization: `Bearer ${await login('super@somgov.so')}` },
-      payload: { from: '252611199001', body: '482199' },
-    })
-    assert.match(second.json().reply, /GREEN/)
-  })
-
   it('runs the connected demo', async () => {
     const access = await login('super@somgov.so')
     const response = await app.inject({ method: 'POST', url: '/demo/run', headers: { authorization: `Bearer ${access}` } })
     assert.equal(response.statusCode, 200, response.body)
-    assert.equal(response.json().steps.length, 11)
-    assert.match(response.json().steps[10].detail, /12 bilood/)
+    // Steps 10–11 (assistant question and cited answer) moved to archive/government-ai with the RAG module.
+    assert.equal(response.json().steps.length, 9)
+    assert.equal(response.json().steps[3].title, 'Tax and licence')
   })
 })

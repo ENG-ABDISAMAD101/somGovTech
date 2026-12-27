@@ -1,12 +1,10 @@
 'use client'
 
-import { Bus, CarFront, FileSearch, MessageCircle, ScanEye, Truck, Wallet } from 'lucide-react'
+import { Bus, CarFront, ScanEye, Truck, Wallet } from 'lucide-react'
 
 const SECTORS = [
   { icon: Wallet, title: 'Smart Tax & Vehicle Management', note: 'Registry, licences and tax status', tint: 'currentColor' },
-  { icon: FileSearch, title: 'Government Document Intelligence', note: 'Answers from official records', tint: 'currentColor' },
   { icon: ScanEye, title: 'AI Smart Traffic Management', note: 'Vehicle detection on recorded cameras', tint: 'currentColor' },
-  { icon: MessageCircle, title: 'AI Government WhatsApp Assistant', note: 'Citizen questions on WhatsApp', tint: 'currentColor' },
 ]
 
 /** Vehicles that drive along the road: icon, colour, seconds per crossing, start delay. */

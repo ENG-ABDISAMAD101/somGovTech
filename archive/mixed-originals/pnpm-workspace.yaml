@@ -1,0 +1,13 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+allowBuilds:
+  esbuild: true
+  mongodb-memory-server: true
+  puppeteer: true
+  tesseract.js: true
+  whatsapp-web.js: true
+  "whatsapp-web.js@https://codeload.github.com/wwebjs/whatsapp-web.js/tar.gz/38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2": true
+
+verifyDepsBeforeRun: false

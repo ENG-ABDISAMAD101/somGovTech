@@ -166,7 +166,7 @@ function SkeletonCameras() {
 const emptyForm = {
   name: '',
   type: 'fixed' as string,
-  district: DISTRICTS[0] ?? 'Hodan',
+  district: (DISTRICTS[0] ?? 'Hodan') as string,
   addressQuery: '',
   placeId: '',
   address: '',

@@ -21,7 +21,7 @@ One connected platform for Mogadishu: tax & vehicles, smart traffic (map + 3D tw
 - **Queues:** Redis + BullMQ (ingestion, WhatsApp inbound, DLQ, rate limits, session memory, semantic cache).
 - **LLM:** Anthropic primary (`ANTHROPIC_MODEL`); OpenRouter fallback behind one interface.
 - **WhatsApp:** `MessagingProvider`; ship `whatsapp-web.js`; Cloud API stub.
-- **Docs:** [`docs/SOMGOV_AI_ARCHITECTURE.md`](docs/SOMGOV_AI_ARCHITECTURE.md), [`docs/SOMGOV_AI_MONGODB_SCHEMA.md`](docs/SOMGOV_AI_MONGODB_SCHEMA.md).
+- **Docs:** [`archive/government-ai/docs/SOMGOV_AI_ARCHITECTURE.md`](archive/government-ai/docs/SOMGOV_AI_ARCHITECTURE.md), [`archive/government-ai/docs/SOMGOV_AI_MONGODB_SCHEMA.md`](archive/government-ai/docs/SOMGOV_AI_MONGODB_SCHEMA.md) (archived in P1.3).
 
 ## Phase order
 
