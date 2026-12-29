@@ -4,23 +4,19 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Building2,
   Car,
   Cctv,
   Eye,
-  FileText,
   LayoutDashboard,
   LogOut,
   Menu,
   Map,
-  MessageCircle,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   ScanLine,
   ScrollText,
   Search,
-  ScanSearch,
   Shield,
   Sun,
   Users,
@@ -32,6 +28,10 @@ import { useI18n } from '@/lib/i18n'
 import { useTheme } from '@/lib/theme'
 import { UserMenu } from '@/components/user-menu'
 import { SidebarSearch } from '@/components/sidebar-search'
+import { FictionalRegistryNotice } from '@/components/anpr-ui'
+
+/** Light mode only for the demo. The dark-mode code is kept; set this and DARK_MODE_ENABLED (lib/theme-script.ts) to true to bring it back. */
+const SHOW_THEME_TOGGLE = false
 
 const ACTIVE = 'var(--nav-active)'
 const ACTIVE_TEXT = 'var(--nav-active-text)'
@@ -41,28 +41,27 @@ const MAIN_BG = 'var(--main-bg)'
 const SIDE_W = 248
 const RAIL_W = 72
 
-type NavItem = { href: string; key: string; permission: Permission; icon: typeof Car }
+type NavItem = { href: string; key: string; permission: Permission; icon: typeof Car; hidden?: boolean }
 
-const overview: NavItem[] = [
-  { href: '/command', key: 'nav.command', permission: 'report:read', icon: LayoutDashboard },
-  { href: '/users', key: 'nav.users', permission: 'user:manage', icon: Users },
-]
+const overview: NavItem[] = [{ href: '/command', key: 'nav.command', permission: 'report:read', icon: LayoutDashboard }]
 
-const operations: NavItem[] = [
+const management: NavItem[] = [
   { href: '/vehicles', key: 'nav.vehicles', permission: 'vehicle:read', icon: Car },
   { href: '/tax', key: 'nav.tax', permission: 'tax:read', icon: ScrollText },
-  { href: '/traffic', key: 'nav.traffic', permission: 'traffic:read', icon: Map },
+]
+
+// Traffic, Camera Vision and the full-screen live view keep their routes but are hidden from the demo sidebar.
+const operations: NavItem[] = [
+  { href: '/anpr', key: 'nav.anpr', permission: 'camera:view', icon: ScanLine },
   { href: '/checkpoints', key: 'nav.checkpoints', permission: 'checkpoint:read', icon: Shield },
   { href: '/cameras', key: 'nav.cameras', permission: 'camera:view', icon: Cctv },
-  { href: '/camera-vision', key: 'nav.cameraVision', permission: 'camera:view', icon: Eye },
-  { href: '/violations', key: 'nav.violations', permission: 'camera:view', icon: ScanSearch },
-  { href: '/live', key: 'nav.live', permission: 'camera:view', icon: ScanLine },
+  { href: '/traffic', key: 'nav.traffic', permission: 'traffic:read', icon: Map, hidden: true },
+  { href: '/camera-vision', key: 'nav.cameraVision', permission: 'camera:view', icon: Eye, hidden: true },
+  { href: '/live', key: 'nav.live', permission: 'camera:view', icon: ScanLine, hidden: true },
 ]
 
 const government: NavItem[] = [
-  { href: '/documents', key: 'nav.documents', permission: 'document:read', icon: FileText },
-  { href: '/ministries', key: 'nav.ministries', permission: 'assistant:use', icon: Building2 },
-  { href: '/whatsapp', key: 'nav.whatsapp', permission: 'assistant:use', icon: MessageCircle },
+  { href: '/users', key: 'nav.users', permission: 'user:manage', icon: Users },
   { href: '/audit', key: 'nav.audit', permission: 'audit:read', icon: ScrollText },
 ]
 
@@ -74,7 +73,7 @@ const ONLY_PAGE: Partial<Record<Role, string>> = {
 
 function filterLinks(items: NavItem[], role: Role) {
   const only = ONLY_PAGE[role]
-  return items.filter((link) => (only ? link.href === only : hasPermission(role, link.permission)))
+  return items.filter((link) => (only ? link.href === only : !link.hidden && hasPermission(role, link.permission)))
 }
 
 function NavGroup({
@@ -214,9 +213,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }, [immersiveLive])
 
   const groups = useMemo(() => {
-    if (!user) return { overview: [], operations: [], government: [] }
+    if (!user) return { overview: [], management: [], operations: [], government: [] }
     return {
       overview: filterLinks(overview, user.role),
+      management: filterLinks(management, user.role),
       operations: filterLinks(operations, user.role),
       government: filterLinks(government, user.role),
     }
@@ -233,10 +233,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const pageTitle = useMemo(() => {
+    const all = [...overview, ...management, ...operations, ...government]
+    const hit = all.find((l) => pathname === l.href || pathname.startsWith(`${l.href}/`))
+    return hit ? t(hit.key) : 'Dashboard'
+  }, [pathname, t])
+
   const searchItems = [
     ...groups.overview.map((link) => ({ ...link, section: 'Overview' })),
-    ...groups.operations.map((link) => ({ ...link, section: 'Operations' })),
-    ...groups.government.map((link) => ({ ...link, section: 'Government' })),
+    ...groups.management.map((link) => ({ ...link, section: 'Management' })),
+    ...groups.operations.map((link) => ({ ...link, section: 'AI Operations' })),
+    ...groups.government.map((link) => ({ ...link, section: 'Administration' })),
   ].map((link) => ({ href: link.href, icon: link.icon, section: link.section, label: t(link.key) }))
 
   if (!user || user.role === 'PUBLIC' || offLimits) {
@@ -261,8 +268,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
     else if (q.includes('traffic') || q.includes('map')) router.push('/traffic')
     else     if (q.includes('live') || q.includes('scan')) router.push('/live')
     else if (q.includes('camera') || q.includes('cctv')) router.push('/cameras')
-    else if (q.includes('doc')) router.push('/documents')
-    else if (q.includes('ministr')) router.push('/ministries')
     else if (q.includes('user')) router.push('/users')
     else router.push('/command')
   }
@@ -270,7 +275,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen text-[#111827]" style={{ background: MAIN_BG }}>
       <aside
-        className="fixed inset-y-0 left-0 z-30 hidden overflow-hidden border-r border-[#E5E7EB] bg-white lg:flex lg:flex-col"
+        className="sg-sidebar fixed inset-y-0 left-0 z-30 hidden overflow-hidden border-r border-[#E5E7EB] bg-white lg:flex lg:flex-col"
         style={{ width: sideWidth, transition: 'width 180ms ease' }}
       >
         {/* Brand + collapse inside sidebar (hides labels → icon rail) */}
@@ -329,8 +334,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </div>
           ) : null}
           <NavGroup label="Overview" items={groups.overview} pathname={pathname} t={t} collapsed={collapsed} />
-          <NavGroup label="Operations" items={groups.operations} pathname={pathname} t={t} collapsed={collapsed} />
-          <NavGroup label="Government" items={groups.government} pathname={pathname} t={t} collapsed={collapsed} />
+          <NavGroup label="Management" items={groups.management} pathname={pathname} t={t} collapsed={collapsed} />
+          <NavGroup label="AI Operations" items={groups.operations} pathname={pathname} t={t} collapsed={collapsed} />
+          <NavGroup label="Administration" items={groups.government} pathname={pathname} t={t} collapsed={collapsed} />
         </SidebarSearch>
 
         <div
@@ -395,7 +401,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       {menuOpen ? (
         <div className="fixed inset-0 z-40 lg:hidden" onKeyDown={(event) => event.key === 'Escape' && setMenuOpen(false)}>
           <button type="button" className="absolute inset-0 bg-black/50" onClick={() => setMenuOpen(false)} aria-label="Close menu" />
-          <aside className="absolute inset-y-0 left-0 flex w-[260px] max-w-[85vw] flex-col border-r border-[#E5E7EB] bg-white">
+          <aside className="sg-sidebar absolute inset-y-0 left-0 flex w-[260px] max-w-[85vw] flex-col border-r border-[#E5E7EB] bg-white">
             <div className="flex h-14 shrink-0 items-center justify-between px-3">
               <span className="text-[13.5px] font-semibold text-[#111827]">SOMGOV</span>
               <button type="button" autoFocus onClick={() => setMenuOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-full text-[#6b7280] hover:bg-[#F3F4F6]" aria-label="Close menu">
@@ -404,8 +410,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </div>
             <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-4" onClick={() => setMenuOpen(false)}>
               <NavGroup label="Overview" items={groups.overview} pathname={pathname} t={t} collapsed={false} />
-              <NavGroup label="Operations" items={groups.operations} pathname={pathname} t={t} collapsed={false} />
-              <NavGroup label="Government" items={groups.government} pathname={pathname} t={t} collapsed={false} />
+              <NavGroup label="Management" items={groups.management} pathname={pathname} t={t} collapsed={false} />
+              <NavGroup label="AI Operations" items={groups.operations} pathname={pathname} t={t} collapsed={false} />
+              <NavGroup label="Administration" items={groups.government} pathname={pathname} t={t} collapsed={false} />
             </nav>
           </aside>
         </div>
@@ -434,7 +441,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                   className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-[13px] font-semibold text-[#111827] transition hover:bg-[#F3F4F6]"
                 >
                   <LayoutDashboard className="h-4 w-4 text-[#6b7280]" strokeWidth={1.75} />
-                  Dashboard
+                  {pageTitle}
                 </Link>
 
                 <form onSubmit={onSearch} hidden={Boolean(only)} className={only ? 'hidden' : "relative mx-auto hidden min-w-0 w-full max-w-[420px] flex-1 md:block lg:hidden"}>
@@ -455,7 +462,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 </form>
 
                 <div className="ml-auto flex items-center gap-1.5">
-                  <button
+                  {SHOW_THEME_TOGGLE ? <button
                     type="button"
                     onClick={(event) => toggleTheme(event)}
                     className="flex h-9 w-9 items-center justify-center rounded-full text-[#6b7280] transition hover:bg-[#F3F4F6] hover:text-[#111827]"
@@ -465,7 +472,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                     <span key={String(dark)} className="theme-icon">
                       {dark ? <Sun className="h-[18px] w-[18px]" strokeWidth={1.65} /> : <Moon className="h-[18px] w-[18px]" strokeWidth={1.65} />}
                     </span>
-                  </button>
+                  </button> : null}
 
                   <UserMenu user={user} onlyPage={only} onLogout={logout} />
                 </div>
@@ -473,6 +480,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </header>
           ) : null}
 
+          {!immersiveLive ? <FictionalRegistryNotice compact /> : null}
           <main className={immersiveLive ? 'h-[100dvh] overflow-hidden p-0' : 'px-4 py-6 md:px-8 md:py-7'}>
             {children}
           </main>

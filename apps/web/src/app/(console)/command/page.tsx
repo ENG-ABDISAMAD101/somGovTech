@@ -7,7 +7,6 @@ import {
   ArrowUpRight,
   Car,
   Cctv,
-  FileText,
   MapPin,
   Radio,
   Shield,
@@ -23,7 +22,6 @@ type Overview = {
   camerasOffline?: number
   incidents?: number
   checkpoints?: number
-  documents?: number
   users?: number
 }
 
@@ -159,12 +157,12 @@ export default function CommandPage() {
       hint: 'Live camera detections',
     },
     {
-      label: 'Cameras online',
+      label: 'Cameras configured online',
       value: data.camerasOnline ?? 0,
       icon: Cctv,
       tone: 'green' as const,
       href: '/cameras',
-      hint: data.camerasOffline ? `${data.camerasOffline} offline` : 'All linked',
+      hint: data.camerasOffline ? `${data.camerasOffline} configured offline` : 'All linked',
     },
     {
       label: 'Open incidents',
@@ -181,14 +179,6 @@ export default function CommandPage() {
       tone: 'amber' as const,
       href: '/checkpoints',
       hint: 'Active posts',
-    },
-    {
-      label: 'Documents',
-      value: data.documents ?? 0,
-      icon: FileText,
-      tone: 'white' as const,
-      href: '/documents',
-      hint: 'Knowledge base',
     },
     ...(data.users !== undefined
       ? [

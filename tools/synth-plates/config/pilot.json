@@ -1,0 +1,87 @@
+{
+  "_notice": "SYNTHETIC DEMO CONFIGURATION. Fictional plates only. Pilot is for generator validation, not production model training.",
+  "dataset_id": "pilot-v0.1",
+  "version": "0.1.0",
+  "master_seed": 20260628,
+  "identity_mode": "simple",
+  "require_all_splits": true,
+  "image_size": [960, 540],
+  "derivatives_per_base": 3,
+  "derivative_profiles": ["day", "night", "hard"],
+  "counts": {
+    "car":        { "train": 28, "val": 6, "test": 6 },
+    "motorcycle": { "train": 17, "val": 4, "test": 4 },
+    "bajaj":      { "train": 17, "val": 4, "test": 4 },
+    "commercial": { "train": 11, "val": 2, "test": 2 },
+    "government": { "train": 8,  "val": 1, "test": 1 },
+    "other":      { "train": 3,  "val": 1, "test": 1 }
+  },
+  "thresholds": {
+    "min_bbox_iou": 0.98,
+    "min_quad_visible": 0.85,
+    "min_strip_visible": 0.90,
+    "min_demo_text_height_px": 10,
+    "min_demo_text_contrast": 40,
+    "min_strip_ncc": 0.5,
+    "max_retries": 5,
+    "min_edit_distance": 2,
+    "max_corner_shift_frac": 0.18
+  },
+  "fixtures": {
+    "_notice": "Confidence threshold below is TEST-ONLY. It is not a validated operational value.",
+    "confidence_threshold_TEST_ONLY": 0.75,
+    "near_candidate_distance": 1,
+    "as_of": "2026-06-30",
+    "scenario_mix": { "registered_tax_green": 0.5, "registered_tax_red": 0.25, "no_registry_match": 0.15, "manual_review": 0.1 }
+  },
+  "profiles": {
+    "clean": {
+      "time_of_day": "day",
+      "brightness": [0.95, 1.05], "contrast": [0.95, 1.05],
+      "shadow_p": 0.0, "shadow_opacity": [0.2, 0.4], "shadow_cover": [0.1, 0.2],
+      "yaw_deg": [-5, 5], "pitch_deg": [-3, 3], "roll_deg": [-1, 1], "scene_rot_deg": [0, 0],
+      "plate_width_px": [150, 220],
+      "motion_blur_p": 0.0, "motion_blur_len": [0, 0], "motion_blur_angle": [-10, 10],
+      "noise_sigma": [0, 1.5],
+      "downscale_p": 0.0, "downscale_plate_w": [150, 220],
+      "jpeg_quality": [90, 95],
+      "occlusion_p": 0.0, "occlusion_cover": [0.03, 0.08]
+    },
+    "day": {
+      "time_of_day": "day",
+      "brightness": [0.7, 1.3], "contrast": [0.8, 1.2],
+      "shadow_p": 0.5, "shadow_opacity": [0.2, 0.5], "shadow_cover": [0.1, 0.3],
+      "yaw_deg": [-25, 25], "pitch_deg": [-10, 10], "roll_deg": [-5, 5], "scene_rot_deg": [-2, 2],
+      "plate_width_px": [135, 200],
+      "motion_blur_p": 0.3, "motion_blur_len": [2, 6], "motion_blur_angle": [-15, 15],
+      "noise_sigma": [1, 6],
+      "downscale_p": 0.4, "downscale_plate_w": [120, 190],
+      "jpeg_quality": [65, 90],
+      "occlusion_p": 0.0, "occlusion_cover": [0.03, 0.08]
+    },
+    "night": {
+      "time_of_day": "night",
+      "brightness": [0.42, 0.65], "contrast": [0.7, 1.0],
+      "shadow_p": 0.2, "shadow_opacity": [0.2, 0.35], "shadow_cover": [0.1, 0.25],
+      "yaw_deg": [-30, 30], "pitch_deg": [-12, 12], "roll_deg": [-6, 6], "scene_rot_deg": [-3, 3],
+      "plate_width_px": [130, 190],
+      "motion_blur_p": 0.5, "motion_blur_len": [2, 5], "motion_blur_angle": [-20, 20],
+      "noise_sigma": [2, 6],
+      "downscale_p": 0.5, "downscale_plate_w": [120, 170],
+      "jpeg_quality": [55, 85],
+      "occlusion_p": 0.0, "occlusion_cover": [0.03, 0.08]
+    },
+    "hard": {
+      "time_of_day": "random",
+      "brightness": [0.55, 1.4], "contrast": [0.7, 1.3],
+      "shadow_p": 0.8, "shadow_opacity": [0.2, 0.4], "shadow_cover": [0.15, 0.35],
+      "yaw_deg": [-35, 35], "pitch_deg": [-15, 15], "roll_deg": [-8, 8], "scene_rot_deg": [-3, 3],
+      "plate_width_px": [130, 180],
+      "motion_blur_p": 1.0, "motion_blur_len": [2, 6], "motion_blur_angle": [-25, 25],
+      "noise_sigma": [4, 10],
+      "downscale_p": 1.0, "downscale_plate_w": [120, 165],
+      "jpeg_quality": [35, 65],
+      "occlusion_p": 0.7, "occlusion_cover": [0.04, 0.15]
+    }
+  }
+}

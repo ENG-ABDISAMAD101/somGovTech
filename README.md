@@ -1,6 +1,6 @@
 # SOMGOV
 
-**One Government. One Intelligent Platform.** Hackathon MVP for Mogadishu: tax & vehicles, smart traffic (2D + 3D), documents/RAG, WhatsApp assistant (Somali + English).
+**Focused proof of concept:** AI-assisted vehicle registration and tax verification from authorized test footage, against fictional registry data. Out-of-scope modules (government AI/RAG, WhatsApp, ministries, public traffic simulation, violation finder, CARLA/Blender/MetaDrive research) are preserved in [`archive/`](archive/README.md) and are not part of the active app.
 
 ## Quick start
 
@@ -11,7 +11,7 @@ pnpm --filter @somgov/api start
 pnpm --filter @somgov/web dev
 ```
 
-Open http://localhost:3000 — public traffic — and http://localhost:3000/login for the console.
+Open http://localhost:3000/login for the console.
 
 Password for all demo users: `Mogadishu#Demo1`
 
@@ -23,18 +23,14 @@ Password for all demo users: `Mogadishu#Demo1`
 | checkpoint@somgov.so | Checkpoint (KM4) |
 | public@somgov.so | Public |
 
-## Demo Traffic (MetaDrive → plate / tax / track)
-
-Console: `/demo-traffic` (admin Start/Stop). Bridge: `apps/metadrive-demo`.
+## Local demo mode (fictional data only)
 
 ```bash
-pip install -r apps/metadrive-demo/requirements.txt
-# optional real MetaDrive:
-# pip install metadrive-simulator
-# then set METADRIVE_ENABLED=true in .env
+pnpm --filter @somgov/api demo   # API on :4000, isolated in-memory MongoDB in data/demo/
+pnpm --filter @somgov/web dev    # web on :3000
 ```
 
-Events are always labeled **simulated** and reuse registry tax + licence + tracking — they do not establish violations.
+Demo mode drops `MONGO_URL`, `REDIS_URL`, `OSRM_URL`, S3 settings and any non-local CV/stream URL (it logs each one it ignores), uses an in-memory event bus and local-disk storage, and cannot run with `NODE_ENV=production`. The API opens no camera streams and sends no outbound messages (the WhatsApp sender is archived; tax reminders stay in-app). It seeds only the fictional registry in `apps/api/src/seed.ts` plus the fictional camera fixture `apps/api/src/__fixtures__/geo-test.json`. Delete `data/demo/` to reset it. Automated tests use their own disposable temp database and storage.
 
 ## Optional CV service
 
@@ -54,24 +50,8 @@ pnpm test
 pnpm smoke   # API must be running
 ```
 
-## SOMGOV AI (WhatsApp RAG + admin knowledge base)
-
-Upgrade-in-place on the same MongoDB. Hybrid retrieval uses Atlas Vector Search + Atlas Search (RRF); without those indexes the API falls back to in-memory cosine.
-
-| Surface | Path |
-| --- | --- |
-| Architecture | [`docs/SOMGOV_AI_ARCHITECTURE.md`](docs/SOMGOV_AI_ARCHITECTURE.md) |
-| Mongo schema / indexes | [`docs/SOMGOV_AI_MONGODB_SCHEMA.md`](docs/SOMGOV_AI_MONGODB_SCHEMA.md) |
-| System prompts | [`prompts/`](prompts/) |
-| Local Search (mongot) | `docker compose -f infra/docker/docker-compose.atlas-local.yml up -d` |
-
-Console: `/documents`, `/ministries` (test chat), `/overview`, `/conversations`, `/ai-settings`.  
-API: `/ai/*` plus existing `/assistant/*` and `/whatsapp/*`.
-
-Env highlights: `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `OPENROUTER_*` fallback, `REDIS_URL` (BullMQ), `EMBEDDING_DIMENSIONS`, `WHATSAPP_PROVIDER=webjs|cloud`.
-
 ## Stack
 
-Next.js · Fastify · MongoDB (Atlas Search / Vector Search) · Redis + BullMQ · MinIO/S3 · Anthropic (+ OpenRouter fallback) · whatsapp-web.js · MapLibre · React Three Fiber · CV
+Next.js · Fastify · MongoDB · Redis (optional event bus) · MinIO/S3 · MapLibre · CV / OCR (cv-service, vision-worker)
 
-See `PLAN.md` and `docs/`.
+See `PLAN.md`, `docs/` and the handover guide `docs/HANDOVER.md`.

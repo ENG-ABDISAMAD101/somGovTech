@@ -1,0 +1,17 @@
+{
+  "_notice": "FICTIONAL TEST FIXTURE. Invented cameras, checkpoints and roads for automated tests only. Not real government or camera data.",
+  "cameras": [
+    { "id": "cam-km4", "name": "Test Camera KM4", "code": "TST-KM4", "address": "Fictional test address 1", "district": "Hodan", "coordinates": [45.30, 2.03], "type": "checkpoint", "feedType": "recorded", "status": "online", "checkpointId": "cp-km4" },
+    { "id": "cam-airport", "name": "Test Camera Airport", "code": "TST-AIR", "address": "Fictional test address 2", "district": "Wadajir", "coordinates": [45.31, 2.02], "type": "fixed", "feedType": "recorded", "status": "online", "checkpointId": "cp-airport" },
+    { "id": "cam-bakara", "name": "Test Camera Bakara", "code": "TST-BAK", "address": "Fictional test address 3", "district": "Hodan", "coordinates": [45.32, 2.04], "type": "fixed", "feedType": "recorded", "status": "online", "checkpointId": null },
+    { "id": "cam-outage", "name": "Test Camera Offline", "code": "TST-OFF", "address": "Fictional test address 4", "district": "Hodan", "coordinates": [45.33, 2.05], "type": "fixed", "feedType": "recorded", "status": "offline", "checkpointId": null }
+  ],
+  "checkpoints": [
+    { "id": "cp-km4", "name": "Test Checkpoint KM4", "district": "Hodan", "address": "Fictional test address 1", "coordinates": [45.30, 2.03], "cameraIds": ["cam-km4"] },
+    { "id": "cp-airport", "name": "Test Checkpoint Airport", "district": "Wadajir", "address": "Fictional test address 2", "coordinates": [45.31, 2.02], "cameraIds": ["cam-airport"] }
+  ],
+  "segments": [
+    { "id": "seg-zoobe", "name": "Test Road Zoobe", "district": "Hodan", "geometry": { "type": "LineString", "coordinates": [[45.30, 2.03], [45.31, 2.04]] } },
+    { "id": "seg-maka", "name": "Test Road Maka", "district": "Hodan", "geometry": { "type": "LineString", "coordinates": [[45.31, 2.04], [45.32, 2.05]] } }
+  ]
+}

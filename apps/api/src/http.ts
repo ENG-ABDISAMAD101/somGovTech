@@ -26,7 +26,7 @@ export class HttpError extends Error {
   }
 }
 
-export function pub<T extends Record<string, unknown>>(doc: T | null | undefined) {
+export function pub<T extends Record<string, unknown>>(doc: T | null | undefined): ({ id: string | undefined } & Record<string, any>) | null {
   if (!doc) return null
   const {
     _id,

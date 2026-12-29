@@ -4,9 +4,9 @@ import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { ROLE_PERMISSIONS, homeForRole, settingsPatchSchema, userCreateSchema, userPatchSchema } from '@somgov/shared'
 import { audit } from '../audit'
+import { resolveDemoSample } from '../cv-contract'
 import { requirePermission } from '../guard'
 import { HttpError, parse, pub, repoRoot } from '../http'
-import { answerQuestion } from '../knowledge'
 import { ingestDetection } from '../mobility'
 import { hashPassword } from '../password'
 
@@ -25,7 +25,6 @@ export async function registerSystem(app: FastifyInstance) {
     mongo: app.runtime.mongoMode,
     redis: app.runtime.redisMode,
     storage: app.runtime.storageMode,
-    llm: process.env.OPENROUTER_API_KEY ? 'openrouter' : 'grounded-retrieval',
   }))
 
   app.get('/users', { preHandler: requirePermission('user:manage') }, async () => {
@@ -99,19 +98,6 @@ export async function registerSystem(app: FastifyInstance) {
     return { loginHistory: user?.loginHistory ?? [], audit: logs.map((log) => pub(log)) }
   })
 
-  app.get('/ministries', { preHandler: requirePermission('assistant:use') }, async () => {
-    const ministries = await app.db.collection('ministries').find().toArray()
-    const departments = await app.db.collection('departments').find().toArray()
-    const documents = await app.db.collection('documents').find().toArray()
-    return {
-      ministries: ministries.map((ministry) => ({
-        ...pub(ministry),
-        departments: departments.filter((department) => department.ministryId === ministry._id).map((department) => pub(department)),
-        documents: documents.filter((document) => document.ministryId === ministry._id).length,
-      })),
-    }
-  })
-
   app.get('/audit', { preHandler: requirePermission('audit:read') }, async (req) => {
     const query = req.query as { action?: string; resource?: string }
     const filter: Record<string, unknown> = {}
@@ -162,7 +148,6 @@ export async function registerSystem(app: FastifyInstance) {
       detections: await app.db.collection('cameraDetections').countDocuments(),
       incidents: await app.db.collection('trafficEvents').countDocuments({ status: 'open' }),
       checkpoints: await app.db.collection('checkpoints').countDocuments({ status: 'active' }),
-      documents: await app.db.collection('documents').countDocuments(),
       revenue: canRevenue ? { verified, unverified, currency: 'USD' } : undefined,
       recent: (await app.db.collection('auditLogs').find().sort({ at: -1 }).limit(8).toArray()).map((row) => pub(row)),
     }
@@ -186,9 +171,7 @@ export async function registerSystem(app: FastifyInstance) {
       retentionDays: settings?.retentionDays,
       trafficSimulator: settings?.trafficSimulator,
       notifyEmail: settings?.notifyEmail ?? '',
-      openRouterConfigured: Boolean(process.env.OPENROUTER_API_KEY),
       s3Configured: Boolean(process.env.S3_ENDPOINT),
-      whatsappConfigured: process.env.WHATSAPP_ENABLED === 'true',
       storage: app.runtime.storageMode,
       mongo: app.runtime.mongoMode,
       redis: app.runtime.redisMode,
@@ -233,50 +216,33 @@ export async function registerSystem(app: FastifyInstance) {
     const steps: Array<{ id: number; title: string; detail: string; data?: unknown }> = []
     const camera = await app.db.collection('cameras').findOne({ _id: 'cam-km4' })
     steps.push({ id: 1, title: 'Camera', detail: `${camera?.name} feed is ${camera?.feedType}.`, data: { feedType: camera?.feedType, source: camera?.source } })
-    let source: 'simulated' | 'recorded' | 'live' = 'simulated'
-    let ocrConfidence = 0.96
-    let plateRaw = 'MGD-4821'
-    let cvNote = 'CV service was not reachable. Ingest still ran and is labeled simulated.'
+    // Real CV reading when available; otherwise a backend fixture that is labelled simulated everywhere.
+    let cvResult: { ok: boolean; status: number; json: unknown } | null = null
     try {
       const response = await fetch(`${process.env.CV_SERVICE_URL || 'http://localhost:8000'}/detect/sample`, { signal: AbortSignal.timeout(2000) })
-      if (response.ok) {
-        const json = (await response.json()) as { plate?: string; ocrConfidence?: number; source?: 'simulated' | 'recorded' | 'live'; note?: string }
-        if (json.plate) {
-          plateRaw = json.plate
-          ocrConfidence = json.ocrConfidence ?? ocrConfidence
-          source = json.source ?? 'recorded'
-          cvNote = json.note ?? 'CV service read the sample frame.'
-        }
-      }
+      cvResult = { ok: response.ok, status: response.status, json: response.ok ? await response.json().catch(() => null) : null }
     } catch {
-      // The ingest below stays explicit about the simulated source.
+      cvResult = null
     }
+    const sample = resolveDemoSample(cvResult)
     const detection = await ingestDetection(app, {
       cameraId: 'cam-km4',
-      plateRaw,
+      plateRaw: sample.plateRaw,
       vehicleClass: 'car',
-      detectionConfidence: 0.94,
-      ocrConfidence,
-      source,
+      detectionConfidence: sample.detectionConfidence,
+      ocrConfidence: sample.ocrConfidence,
+      source: sample.source,
     }, { id: req.authUser!.id, role: req.authUser!.role }, req.ip)
-    steps.push({ id: 2, title: 'Plate read', detail: cvNote, data: { plate: detection.plate, ocrConfidence, source } })
-    const vehicle = await app.db.collection('vehicles').findOne({ _id: detection.vehicleId })
+    steps.push({ id: 2, title: 'Plate read', detail: sample.note, data: { plate: detection.plate, ocrConfidence: sample.ocrConfidence, source: sample.source, simulatedFixture: sample.fixture } })
+    const vehicle = detection.vehicleId ? await app.db.collection('vehicles').findOne({ _id: detection.vehicleId }) : null
     steps.push({ id: 3, title: 'Registry', detail: vehicle ? `Matched ${vehicle.plate.raw}.` : 'No registry record.', data: { found: Boolean(vehicle) } })
     steps.push({ id: 4, title: 'Tax and licence', detail: `Tax ${detection.taxStatus}. Licence ${detection.licenseStatus}. These stay separate.`, data: { taxStatus: detection.taxStatus, licenseStatus: detection.licenseStatus } })
-    steps.push({ id: 5, title: 'Digital twin', detail: 'The detection was published for the 3D city.', data: { location: camera?.location, vehicleClass: 'car' } })
+    steps.push({ id: 5, title: 'Event bus', detail: 'The detection was published to subscribed dashboards.', data: { location: camera?.location, vehicleClass: 'car' } })
     steps.push({ id: 6, title: 'Status color', detail: 'Paid tax is green. The expired licence is yellow, not hidden by the tax color.', data: { tax: 'GREEN', license: 'YELLOW' } })
     steps.push({ id: 7, title: 'Checkpoint alert', detail: 'KM4 officers received a real-time notification. Detection does not establish a violation.', data: { checkpointId: 'cp-km4' } })
     steps.push({ id: 8, title: 'Vehicle card', detail: 'The checkpoint can open the matched vehicle.', data: { vehicleId: vehicle?._id, href: vehicle ? `/vehicles/${vehicle._id}` : null } })
     steps.push({ id: 9, title: 'Trace', detail: 'Camera-based detection history, not live GPS.', data: { href: vehicle ? `/vehicles/${vehicle._id}` : null } })
-    const answer = await answerQuestion({
-      db: app.db,
-      user: { role: 'PUBLIC', ministryIds: [] },
-      ministryId: 'min-finance',
-      message: 'Waa maxay muddada canshuurta baabuurka?',
-      language: 'so',
-    })
-    steps.push({ id: 10, title: 'Somali question', detail: 'A citizen asked the finance assistant, in Somali, through the WhatsApp pipeline.', data: { question: 'Waa maxay muddada canshuurta baabuurka?' } })
-    steps.push({ id: 11, title: 'Cited answer', detail: answer.text, data: { citations: answer.citations, model: answer.model } })
+    // Steps 10–11 (Somali assistant question and cited answer) are archived with the government AI module.
     return { steps, home: homeForRole(req.authUser!.role) }
   })
 }

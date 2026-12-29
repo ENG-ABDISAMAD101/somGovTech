@@ -341,8 +341,8 @@ body {
 
 /* Console colours that are set from code rather than classes */
 html {
-  --main-bg: #f7f8fa;
-  --nav-active: #0a0a0a;
+  --main-bg: #F3F5F8;
+  --nav-active: #047857;
   --nav-active-text: #ffffff;
   --nav-inactive: #737373;
   --nav-section: #8b8f96;
@@ -451,3 +451,36 @@ html.console.dark .skeleton {
   background-size: 18px 18px;
   opacity: 0.85;
 }
+
+
+/* ===== SomGovTech demo theme: navy sidebar, emerald actions, light content (light mode only) ===== */
+.sg-sidebar {
+  background: #0B1F3A;
+  border-color: #12305A;
+  --nav-inactive: #C3D0E4;
+  --nav-section: #8FA3C2;
+  --nav-hover: #12305A;
+  --nav-hover-text: #ffffff;
+  color: #ffffff;
+}
+.sg-sidebar .text-\[\#111827\] { color: #ffffff; }
+.sg-sidebar .text-\[\#6b7280\],
+.sg-sidebar .text-\[\#84888F\] { color: #C3D0E4; }
+.sg-sidebar .bg-\[\#F3F4F6\] { background: #12305A; }
+.sg-sidebar .hover\:bg-\[\#F3F4F6\]:hover { background: #12305A; }
+.sg-sidebar .hover\:text-\[\#111827\]:hover { color: #ffffff; }
+.sg-sidebar .border-\[\#E5E7EB\] { border-color: #12305A; }
+.sg-sidebar .bg-\[\#E5E7EB\] { background: #12305A; }
+.sg-sidebar input { background: #12305A; border-color: #1d416f; color: #ffffff; }
+.sg-sidebar input::placeholder { color: #8FA3C2; }
+.sg-sidebar svg { stroke-width: 1.85; }
+
+/* Primary actions: emerald */
+html.console .bg-lagoon.text-bg { background: #047857; color: #ffffff; }
+html.console .bg-lagoon.text-bg:hover { background: #065f46; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #10B981; outline-offset: 2px; }
+.login-panel .login-submit, .login-panel button[type='submit'] { background: #047857; color: #ffffff; }
+.login-panel button[type='submit']:hover { background: #065f46; }
+
+/* Demo: headings use the same sans-serif as the rest of the app */
+.font-serif { font-family: inherit !important; }

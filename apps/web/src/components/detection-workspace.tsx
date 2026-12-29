@@ -502,12 +502,12 @@ export function DetectionWorkspace({ scene, playback }: { scene: DetectionScene;
         </div>
 
         {playback ? null : (
-        <div className="flex flex-wrap items-center gap-3 border-t border-white/10 px-3 py-2 text-xs text-white/70">
+        <div className="flex flex-wrap items-center gap-3 border-t border-white/20 bg-[#0B1F3A] px-3 py-2.5 text-sm font-medium text-white">
           <button
             type="button"
             onClick={toggle}
             aria-label={playing ? 'Pause' : 'Play'}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0b1220]"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-white shadow"
           >
             {playing ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
           </button>
@@ -522,7 +522,7 @@ export function DetectionWorkspace({ scene, playback }: { scene: DetectionScene;
             step={0.05}
             value={Math.min(time, duration || 0)}
             onChange={(e) => seek(Number(e.target.value))}
-            className="h-1 min-w-[140px] flex-1 accent-white"
+            className="h-2 min-w-[140px] flex-1 accent-emerald-400"
           />
           <div className="flex gap-1" role="radiogroup" aria-label="Playback speed">
             {RATES.map((r) => (
@@ -532,7 +532,7 @@ export function DetectionWorkspace({ scene, playback }: { scene: DetectionScene;
                 role="radio"
                 aria-checked={rate === r}
                 onClick={() => setRate(r)}
-                className={`rounded-md px-2 py-1 ${rate === r ? 'bg-white/15 text-white' : 'hover:text-white'}`}
+                className={`rounded-md px-2 py-1 ${rate === r ? 'bg-emerald-600 text-white' : 'bg-white/10 text-white/90 hover:bg-white/20'}`}
               >
                 {r}×
               </button>
@@ -553,7 +553,7 @@ export function DetectionWorkspace({ scene, playback }: { scene: DetectionScene;
           <button
             type="button"
             onClick={() => changeQuality(quality === 'preview' ? 'original' : 'preview')}
-            className="rounded-md border border-white/15 px-2 py-1 hover:text-white"
+            className="rounded-md border border-white/40 px-2 py-1 text-white hover:bg-white/10"
           >
             {quality === 'preview' ? '720p' : 'Original'}
           </button>

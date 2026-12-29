@@ -24,7 +24,8 @@ import {
   VEHICLE_CATEGORY_LABELS,
 } from '@somgov/shared'
 import { FancySelect, Modal } from '@somgov/ui'
-import { API, useApi } from '@/lib/auth'
+import { hasPermission } from '@somgov/shared'
+import { API, useApi, useAuth } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
 import { PageSkeleton, type SkeletonColumn } from '@/components/skeletons'
 
@@ -35,6 +36,7 @@ type VehicleRow = {
   district: string
   status?: string
   taxStatus?: string
+  taxSummary?: { paymentStatus?: string; outstandingBalance?: number; dueState?: string; overdueCount?: number } | null
   source?: string
   hasImage?: boolean
   owner?: { name?: string; phone?: string | null } | null
@@ -43,30 +45,16 @@ type VehicleRow = {
 const CREATE_STEPS = 4
 const EDIT_STEPS = 4
 
-const TAX_OPTIONS = [
-  { value: 'GREEN', label: 'Green', detail: 'Tax paid / clear', color: '#22c55e' },
-  { value: 'GRAY', label: 'Gray', detail: 'Unknown / no record', color: '#94a3b8' },
-  { value: 'RED', label: 'Red', detail: 'Outstanding balance', color: '#e11d48' },
-] as const
-
-const CATEGORY_FILTERS = [
-  { value: 'all', label: 'All categories' },
-  ...VEHICLE_CATEGORIES.map((value) => ({
-    value,
-    label: VEHICLE_CATEGORY_LABELS[value],
-  })),
-]
-
 const DISTRICT_FILTERS = [
   { value: 'all', label: 'All districts' },
   ...DISTRICTS.map((value) => ({ value, label: value })),
 ]
 
 const TAX_FILTERS = [
-  { value: 'all', label: 'All tax' },
-  { value: 'GREEN', label: 'Tax green' },
-  { value: 'RED', label: 'Tax red' },
-  { value: 'GRAY', label: 'Tax gray' },
+  { value: 'all', label: 'All payment states' },
+  { value: 'GREEN', label: 'Paid' },
+  { value: 'RED', label: 'Unpaid / Part-paid' },
+  { value: 'GRAY', label: 'Tax not assigned' },
 ]
 
 const STATUS_FILTERS = [
@@ -112,12 +100,20 @@ function StatCard({
   )
 }
 
+const CATEGORY_FILTERS = [
+  { value: 'all', label: 'All categories' },
+  ...VEHICLE_CATEGORIES.map((value) => ({
+    value,
+    label: VEHICLE_CATEGORY_LABELS[value],
+  })),
+]
+
 function TaxPill({ status }: { status?: string }) {
   if (status === 'GREEN') {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803d]">
         <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-        Green
+        Paid
       </span>
     )
   }
@@ -125,14 +121,14 @@ function TaxPill({ status }: { status?: string }) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#e11d48]">
         <span className="h-1.5 w-1.5 rounded-full bg-[#e11d48]" />
-        Red
+        Unpaid / part-paid
       </span>
     )
   }
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748b]">
       <span className="h-1.5 w-1.5 rounded-full bg-[#94a3b8]" />
-      Gray
+      Tax not assigned
     </span>
   )
 }
@@ -244,7 +240,7 @@ function SkeletonVehicles() {
 const emptyForm = {
   plate: '',
   category: 'car' as string,
-  district: DISTRICTS[0] ?? 'Hodan',
+  district: (DISTRICTS[0] ?? 'Hodan') as string,
   ownerName: '',
   phone: '',
 }
@@ -265,6 +261,10 @@ export default function VehiclesPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [createStep, setCreateStep] = useState(1)
   const [pending, setPending] = useState(false)
+  const { user: authUser } = useAuth()
+  const canAssignTax = Boolean(authUser && hasPermission(authUser.role, 'tax:write'))
+  const [taxOn, setTaxOn] = useState(false)
+  const [tax, setTax] = useState({ amount: '', period: String(new Date().getFullYear()), dueAt: '' })
   const [form, setForm] = useState(emptyForm)
   const [imageFile, setImageFile] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
@@ -277,7 +277,7 @@ export default function VehiclesPage() {
   const [editForm, setEditForm] = useState({
     plate: '',
     category: 'car',
-    district: DISTRICTS[0] ?? 'Hodan',
+    district: (DISTRICTS[0] ?? 'Hodan') as string,
     ownerName: '',
     phone: '',
     taxStatus: 'GRAY',
@@ -447,6 +447,13 @@ export default function VehiclesPage() {
         setCreateStep(2)
         return
       }
+      const taxAmount = Number(tax.amount)
+      if (canAssignTax && taxOn && (!(taxAmount > 0) || !tax.dueAt || tax.period.trim().length < 2)) {
+        toast.error('To assign tax, enter an amount above 0, a period and a due date')
+        return
+      }
+
+      let created: { id?: string } | null = null
 
       if (imageFile) {
         const data = new FormData()
@@ -457,9 +464,9 @@ export default function VehiclesPage() {
         if (phone) data.append('phone', phone)
         data.append('source', 'simulated')
         data.append('image', imageFile)
-        await api('/vehicles', { method: 'POST', body: data })
+        created = await api<{ id?: string }>('/vehicles', { method: 'POST', body: data })
       } else {
-        await api('/vehicles', {
+        created = await api<{ id?: string }>('/vehicles', {
           method: 'POST',
           body: JSON.stringify({
             plate,
@@ -474,7 +481,21 @@ export default function VehiclesPage() {
           }),
         })
       }
-      toast.success('Vehicle registered')
+      if (canAssignTax && taxOn && created?.id) {
+        try {
+          await api('/tax/assessments', {
+            method: 'POST',
+            body: JSON.stringify({ vehicleId: created.id, amount: taxAmount, period: tax.period.trim(), dueAt: new Date(`${tax.dueAt}T00:00:00Z`).toISOString(), source: 'simulated' }),
+          })
+          toast.success('Vehicle registered and tax assigned')
+        } catch (err) {
+          toast.error(`Vehicle registered, but tax was not assigned: ${err instanceof Error ? err.message : 'request failed'}`)
+        }
+      } else {
+        toast.success('Vehicle registered')
+      }
+      setTaxOn(false)
+      setTax({ amount: '', period: String(new Date().getFullYear()), dueAt: '' })
       setCreateOpen(false)
       setCreateStep(1)
       setForm(emptyForm)
@@ -570,7 +591,6 @@ export default function VehiclesPage() {
         data.append('plate', plate)
         data.append('category', editForm.category)
         data.append('district', editForm.district)
-        data.append('taxStatus', editForm.taxStatus)
         data.append('ownerName', ownerName)
         if (phone) data.append('phone', phone)
         data.append(
@@ -590,7 +610,6 @@ export default function VehiclesPage() {
             plate,
             category: editForm.category,
             district: editForm.district,
-            taxStatus: editForm.taxStatus,
             owner: {
               name: ownerName,
               phone: phone || undefined,
@@ -662,7 +681,7 @@ export default function VehiclesPage() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Total vehicles" value={stats.total} icon={Car} tone="white" />
         <StatCard label="Active" value={stats.active} icon={CheckCircle2} tone="green" />
-        <StatCard label="Tax red" value={stats.taxRed} icon={ShieldAlert} tone="rose" />
+        <StatCard label="Unpaid / Part-paid" value={stats.taxRed} icon={ShieldAlert} tone="rose" />
         <StatCard label="With photo" value={stats.withPhoto} icon={ImagePlus} tone="blue" />
       </div>
 
@@ -715,8 +734,8 @@ export default function VehiclesPage() {
                 <th className="px-4 py-3">Owner</th>
                 <th className="px-4 py-3">Category</th>
                 <th className="px-4 py-3">District</th>
-                <th className="px-4 py-3">Tax</th>
-                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Tax payment</th>
+                <th className="px-4 py-3">Registration</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
@@ -1105,6 +1124,23 @@ export default function VehiclesPage() {
                   className="mt-4 h-28 w-full rounded-[14px] object-cover ring-1 ring-[#E8E8E8]"
                 />
               ) : null}
+              {canAssignTax ? (
+                <div className="mt-4 rounded-[14px] border border-[#E8E8E8] p-3">
+                  <label className="flex items-center gap-2 text-sm font-medium text-[#0a0a0a]">
+                    <input type="checkbox" checked={taxOn} onChange={(e) => setTaxOn(e.target.checked)} />
+                    Assign tax now (optional)
+                  </label>
+                  {taxOn ? (
+                    <div className="mt-3 grid grid-cols-3 gap-2">
+                      <label className="text-xs text-[#6b7280]">Amount<input type="number" min="0" step="any" value={tax.amount} onChange={(e) => setTax({ ...tax, amount: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-[#d4d4d8] px-2 text-sm text-[#0a0a0a]" /></label>
+                      <label className="text-xs text-[#6b7280]">Period<input value={tax.period} onChange={(e) => setTax({ ...tax, period: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-[#d4d4d8] px-2 text-sm text-[#0a0a0a]" /></label>
+                      <label className="text-xs text-[#6b7280]">Due date<input type="date" value={tax.dueAt} onChange={(e) => setTax({ ...tax, dueAt: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-[#d4d4d8] px-2 text-sm text-[#0a0a0a]" /></label>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-[#9ca3af]">Leave unchecked to register the vehicle without tax.</p>
+                  )}
+                </div>
+              ) : null}
               <dl className="mt-4 space-y-3 text-sm">
                 {[
                   ['Plate', form.plate],
@@ -1291,39 +1327,17 @@ export default function VehiclesPage() {
                 Tax status
               </h2>
               <p className="mt-2 text-[14px] leading-relaxed text-[#9ca3af]">
-                Tax stays separate from licence. Choose the current tax light.
+                Payment status is derived from tax records and stays separate from licence.
               </p>
               <div className="mt-5 border-t border-[#EFEFEF]" />
-              <div className="mt-4 space-y-2.5">
-                {TAX_OPTIONS.map((option) => {
-                  const selectedTax = editForm.taxStatus === option.value
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      onClick={() => setEditForm({ ...editForm, taxStatus: option.value })}
-                      className={`flex w-full items-center gap-3.5 rounded-[14px] border px-4 py-3.5 text-left transition ${
-                        selectedTax
-                          ? 'border-[#111827] bg-[#FAFAFA] shadow-[0_0_0_1px_#111827]'
-                          : 'border-[#E8E8E8] bg-white hover:border-[#CFCFCF]'
-                      }`}
-                    >
-                      <span
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
-                        style={{ background: `${option.color}22` }}
-                      >
-                        <span
-                          className="h-4 w-4 rounded-full"
-                          style={{ background: option.color }}
-                        />
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-[15px] font-semibold text-[#0a0a0a]">{option.label}</span>
-                        <span className="mt-0.5 block text-[13px] text-[#9ca3af]">{option.detail}</span>
-                      </span>
-                    </button>
-                  )
-                })}
+              <div className="mt-4 rounded-[14px] border border-[#E8E8E8] bg-[#F8FAFC] p-4 text-[14px] leading-relaxed text-[#334155]">
+                <p className="font-semibold text-[#0B1F3A]">Tax records are not edited here</p>
+                <p className="mt-1">
+                  Payment status comes from assessments and verified payments. A vehicle edit can no longer overwrite it. Use the Tax page to record or verify payments.
+                </p>
+                <p className="mt-2 text-[13px] text-[#64748b]">
+                  Current payment status: <strong>{selected?.taxSummary?.paymentStatus ? String(selected.taxSummary.paymentStatus).replace(/_/g, ' ') : 'unknown'}</strong>. Licence expiry is separate.
+                </p>
               </div>
               <button
                 type="button"

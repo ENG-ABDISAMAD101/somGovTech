@@ -10,10 +10,13 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { summarizeAssessment } from '@somgov/shared'
 import { FancySelect } from '@somgov/ui'
 import { API, useApi } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
 import { PageSkeleton, type SkeletonColumn } from '@/components/skeletons'
+import { Chip, money, paymentTone } from '@/components/anpr-ui'
+import { TaxDesk } from '@/components/tax-desk'
 
 type Assessment = {
   id: string
@@ -48,13 +51,21 @@ type TaxRow = {
   dueAt: string
   status: 'GREEN' | 'RED' | 'GRAY'
   hasImage?: boolean
+  amount: number
+  paid: number
+  balance: number
+  payment: string
+  dueState: string
+  pending: boolean
 }
 
 const STATUS_FILTERS = [
-  { value: 'all', label: 'All tax' },
-  { value: 'GREEN', label: 'Green' },
-  { value: 'RED', label: 'Red' },
-  { value: 'GRAY', label: 'Gray' },
+  { value: 'all', label: 'All payment status' },
+  { value: 'paid_verified', label: 'Paid and verified' },
+  { value: 'paid_unverified', label: 'Paid, verification pending' },
+  { value: 'partially_paid', label: 'Partially paid' },
+  { value: 'unpaid', label: 'Unpaid' },
+  { value: 'overdue', label: 'Overdue' },
 ]
 
 function StatCard({
@@ -133,28 +144,15 @@ function VehicleThumb({ id, hasImage }: { id: string; hasImage?: boolean }) {
   )
 }
 
-function TaxPill({ status }: { status: TaxRow['status'] }) {
-  if (status === 'GREEN') {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803d]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-        Green
-      </span>
-    )
-  }
-  if (status === 'RED') {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#e11d48]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#e11d48]" />
-        Red
-      </span>
-    )
-  }
+const PAY_LABEL: Record<string, string> = { paid_verified: 'Paid and verified', paid_unverified: 'Paid, verification pending', partially_paid: 'Partially paid', unpaid: 'Unpaid' }
+const DUE_LABEL: Record<string, string> = { settled: 'Settled', not_yet_due: 'Not yet due', overdue: 'Overdue', due_date_unknown: 'Due date unknown' }
+
+function PaymentCell({ row }: { row: TaxRow }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748b]">
-      <span className="h-1.5 w-1.5 rounded-full bg-[#94a3b8]" />
-      Gray
-    </span>
+    <div className="flex flex-wrap gap-1.5">
+      <Chip tone={paymentTone(row.payment)}>{PAY_LABEL[row.payment] ?? row.payment}</Chip>
+      <Chip tone={row.dueState === 'overdue' ? 'red' : 'slate'}>{DUE_LABEL[row.dueState] ?? row.dueState}</Chip>
+    </div>
   )
 }
 
@@ -172,7 +170,7 @@ function SkeletonTax() {
   return (
     <PageSkeleton
       title={t('nav.tax')}
-      description="Vehicle tax lights only — green, red, or gray. Tax stays separate from licence."
+      description="Payment and deadline status from assessments and payments. Separate from licence."
       stats={4}
       filters={2}
       columns={SKELETON_COLUMNS}
@@ -196,8 +194,8 @@ export default function TaxPage() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [periodFilter, setPeriodFilter] = useState('all')
 
-  async function load() {
-    setLoading(true)
+  async function load(silent = false) {
+    if (!silent) setLoading(true)
     try {
       const [assessBody, payBody, vehBody] = await Promise.all([
         api<{ assessments: Assessment[] }>('/tax/assessments'),
@@ -216,7 +214,14 @@ export default function TaxPage() {
           .filter((payment) => payment.verified)
           .reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
         const vehicle = vehicleMap.get(assessment.vehicleId)
+        const sum = summarizeAssessment({ id: assessment.id, amount: Number(assessment.amount), amountPaid, verifiedAmount: verifiedPaid, dueAt: assessment.dueAt }, new Date())
         return {
+          amount: Number(assessment.amount),
+          paid: amountPaid,
+          balance: sum.balance,
+          payment: sum.paymentStatus,
+          dueState: sum.dueState,
+          pending: sum.pendingVerificationAmount > 0,
           id: assessment.id,
           vehicleId: assessment.vehicleId,
           plate: vehicle?.plate?.raw || '—',
@@ -245,19 +250,20 @@ export default function TaxPage() {
   }, [rows])
 
   const stats = useMemo(() => {
-    const green = rows.filter((row) => row.status === 'GREEN').length
-    const red = rows.filter((row) => row.status === 'RED').length
-    const gray = rows.filter((row) => row.status === 'GRAY').length
-    return { total: rows.length, green, red, gray }
+    const green = rows.filter((row) => row.payment === 'paid_verified').length
+    const red = rows.filter((row) => row.payment === 'unpaid' || row.payment === 'partially_paid').length
+    const gray = rows.filter((row) => row.payment === 'paid_unverified').length
+    const overdue = rows.filter((row) => row.dueState === 'overdue').length
+    return { total: rows.length, green, red, gray, overdue }
   }, [rows])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return rows.filter((row) => {
-      if (statusFilter !== 'all' && row.status !== statusFilter) return false
+      if (statusFilter === 'overdue' ? row.dueState !== 'overdue' : statusFilter !== 'all' && row.payment !== statusFilter) return false
       if (periodFilter !== 'all' && row.period !== periodFilter) return false
       if (!q) return true
-      const hay = [row.plate, row.district, row.period, row.vehicleId, row.status].join(' ').toLowerCase()
+      const hay = [row.plate, row.district, row.period, row.vehicleId, row.payment].join(' ').toLowerCase()
       return hay.includes(q)
     })
   }, [rows, query, statusFilter, periodFilter])
@@ -272,17 +278,19 @@ export default function TaxPage() {
             {t('nav.tax')}
           </h1>
           <p className="mt-3 max-w-xl text-[15px] text-[#64748b]">
-            Vehicle tax lights only — green, red, or gray. Tax stays separate from licence.
+            Payment status and deadline status, shown separately. Paid does not mean legally valid, and unpaid does not mean expired. Licence expiry is separate.
           </p>
         </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Tax records" value={stats.total} icon={Receipt} tone="white" />
-        <StatCard label="Green" value={stats.green} icon={CheckCircle2} tone="green" />
-        <StatCard label="Red" value={stats.red} icon={ShieldAlert} tone="rose" />
-        <StatCard label="Gray" value={stats.gray} icon={CircleHelp} tone="amber" />
+        <StatCard label="Assessments" value={stats.total} icon={Receipt} tone="white" />
+        <StatCard label="Paid and verified" value={stats.green} icon={CheckCircle2} tone="green" />
+        <StatCard label="Unpaid or part-paid" value={stats.red} icon={ShieldAlert} tone="rose" />
+        <StatCard label="Awaiting verification" value={stats.gray} icon={CircleHelp} tone="amber" />
       </div>
+
+      <TaxDesk onChanged={() => void load(true)} />
 
       <div className="rounded-2xl border border-[#e2e8f0] bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
@@ -319,15 +327,17 @@ export default function TaxPage() {
               <tr>
                 <th className="px-4 py-3">Vehicle</th>
                 <th className="px-4 py-3">Period</th>
-                <th className="px-4 py-3">District</th>
                 <th className="px-4 py-3">Due</th>
-                <th className="px-4 py-3">Tax</th>
+                <th className="px-4 py-3">Assessed</th>
+                <th className="px-4 py-3">Paid</th>
+                <th className="px-4 py-3">Outstanding</th>
+                <th className="px-4 py-3">Payment and deadline</th>
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-12 text-center text-[#94a3b8]">
+                  <td colSpan={7} className="px-4 py-12 text-center text-[#94a3b8]">
                     No tax records match these filters.
                   </td>
                 </tr>
@@ -341,6 +351,7 @@ export default function TaxPage() {
                           <span className="inline-flex rounded-md border-2 border-[#0f172a] bg-white px-2 py-0.5 font-mono text-[13px] font-bold tracking-[0.14em] text-[#0f172a] shadow-[0_1px_0_#0f172a]">
                             {row.plate}
                           </span>
+                          <span className="mt-1 block text-[11px] text-[#94a3b8]">{row.district}</span>
                         </div>
                       </div>
                     </td>
@@ -349,10 +360,12 @@ export default function TaxPage() {
                         {row.period}
                       </span>
                     </td>
-                    <td className="px-4 py-3.5 text-[#64748b]">{row.district}</td>
                     <td className="px-4 py-3.5 text-[#64748b]">{String(row.dueAt).slice(0, 10)}</td>
+                    <td className="px-4 py-3.5 text-[#334155]">{money(row.amount)}</td>
+                    <td className="px-4 py-3.5 text-[#334155]">{money(row.paid)}</td>
+                    <td className={`px-4 py-3.5 font-medium ${row.balance > 0 ? 'text-[#b45309]' : 'text-[#334155]'}`}>{money(row.balance)}</td>
                     <td className="px-4 py-3.5">
-                      <TaxPill status={row.status} />
+                      <PaymentCell row={row} />
                     </td>
                   </tr>
                 ))

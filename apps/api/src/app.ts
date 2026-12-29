@@ -12,24 +12,23 @@ import { createBus, type EventBus } from './bus'
 import { requireUser } from './guard'
 import { HttpError } from './http'
 import { ensureIndexes, seed } from './seed'
+import { assertDemoModeSafe, demoRoot, isDemoMode, removeTestRoot, testDbName, testRoot } from './test-env'
 import { syncAdminAccount } from './admin-account'
+import { isRemoteTarget, parseMongoTarget, sanitizeTarget } from './cloud-guard'
 import { createStorage, type ObjectStorage } from './storage'
-import { rememberDb } from './whatsapp'
 import { registerAuth, registerRefresh } from './routes/auth'
-import { registerKnowledge } from './routes/knowledge'
 import { registerMobility } from './routes/mobility'
 import { registerRecords } from './routes/records'
 import { registerSystem } from './routes/system'
 import { registerVision } from './routes/vision'
-import { registerViolations } from './violations'
-import { registerAiAdmin } from './routes/ai-admin'
-import { registerDemoTraffic } from './routes/demo-traffic'
-import { registerCarla } from './routes/carla'
 import { registerCvFrames } from './routes/cv-frames'
-import { startAiWorkers } from './ai/workers/bootstrap'
+
+/** Fictional camera/checkpoint/road fixture. Tests never read the repo `data/geo` folder. */
+const TEST_GEO_FILE = new URL('./__fixtures__/geo-test.json', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 
 async function connectMongo(): Promise<{ db: Db; mode: 'server' | 'ephemeral'; close: () => Promise<void> }> {
-  if (process.env.NODE_ENV !== 'test' && process.env.MONGO_URL) {
+  assertDemoModeSafe()
+  if (process.env.NODE_ENV !== 'test' && !isDemoMode() && process.env.MONGO_URL) {
     let failure: unknown
     for (let attempt = 1; attempt <= 5; attempt += 1) {
       const client = new MongoClient(process.env.MONGO_URL, {
@@ -48,15 +47,20 @@ async function connectMongo(): Promise<{ db: Db; mode: 'server' | 'ephemeral'; c
       }
     }
     // Never swap in an empty local database behind the operator's back: records would seem to vanish.
-    if (process.env.NODE_ENV === 'production' || process.env.ALLOW_EPHEMERAL_MONGO !== '1') throw failure
+    // A remote (cloud) database never falls back to a local one, whatever ALLOW_EPHEMERAL_MONGO says.
+    if (process.env.NODE_ENV === 'production' || process.env.ALLOW_EPHEMERAL_MONGO !== '1' || isRemoteTarget(process.env.MONGO_URL)) {
+      throw new Error(`Cannot reach MongoDB at ${sanitizeTarget(parseMongoTarget(process.env.MONGO_URL))}. Not falling back to a local database.`, { cause: failure })
+    }
   }
   if (process.env.NODE_ENV === 'production') throw new Error('MONGO_URL is required in production')
   const { MongoMemoryServer } = await import('mongodb-memory-server')
   const path = await import('node:path')
   const fs = await import('node:fs')
   const { repoRoot } = await import('./http')
-  // Persist ephemeral DB under data/ so API restarts do not wipe vision scenes mid-validation
-  const dbPath = path.join(repoRoot(), 'data', 'mongo-ephemeral')
+  // Persist ephemeral DB under data/ so API restarts do not wipe vision scenes mid-validation.
+  // Tests never share it: they use a unique temp folder and database name that are removed on close.
+  const isTest = process.env.NODE_ENV === 'test'
+  const dbPath = isTest ? path.join(testRoot(), 'mongo') : isDemoMode() ? path.join(demoRoot(), 'mongo') : path.join(repoRoot(), 'data', 'mongo-ephemeral')
   fs.mkdirSync(dbPath, { recursive: true })
   const memory = await MongoMemoryServer.create({
     instance: { dbPath, storageEngine: 'wiredTiger', launchTimeout: 120_000 },
@@ -65,11 +69,12 @@ async function connectMongo(): Promise<{ db: Db; mode: 'server' | 'ephemeral'; c
   const client = new MongoClient(memory.getUri())
   await client.connect()
   return {
-    db: client.db('somgov'),
+    db: client.db(isTest ? testDbName() : isDemoMode() ? 'somgov_demo' : 'somgov'),
     mode: 'ephemeral',
     close: async () => {
       await client.close()
       await memory.stop()
+      if (isTest) removeTestRoot()
     },
   }
 }
@@ -87,7 +92,6 @@ export async function buildApp() {
   app.decorate('storage', storage)
   app.decorate('runtime', { mongoMode: mongo.mode, redisMode: bus.mode, storageMode: storage.mode })
   app.decorate('requireUser', requireUser())
-  rememberDb(mongo.db)
 
   await app.register(cors, { origin: true, credentials: true })
   // cross-origin: web ( :3000 ) embeds API media ( :4000 ) in <video src> â€” same-origin CORP blocks that
@@ -120,16 +124,18 @@ export async function buildApp() {
     }
     const status = (error as { statusCode?: number }).statusCode
     if (status && status < 500) {
-      return reply.code(status).send({ error: { code: 'BAD_REQUEST', message: error.message } })
+      return reply.code(status).send({ error: { code: 'BAD_REQUEST', message: error instanceof Error ? error.message : 'Bad request' } })
     }
     if (process.env.NODE_ENV !== 'test') request.log.error(error)
     return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Something went wrong' } })
   })
 
-  await ensureIndexes(mongo.db)
-  // Demo data is for the tests only. A real database gets the .env administrator, nothing invented.
-  if (process.env.NODE_ENV === 'test') {
-    if ((await mongo.db.collection('users').countDocuments()) === 0) await seed(mongo.db)
+  // Destructive maintenance (dropping conflicting indexes, deleting simulated seeds) is for disposable local databases only.
+  const { conflicts } = await ensureIndexes(mongo.db, { destructive: process.env.NODE_ENV === 'test' || isDemoMode() || mongo.mode === 'ephemeral' })
+  for (const note of conflicts) console.warn(`Index conflict left unchanged: ${note}`)
+  // Fictional demo data is for tests and the explicit SOMGOV_DEMO mode only. A real database gets the .env administrator, nothing invented.
+  if (process.env.NODE_ENV === 'test' || isDemoMode()) {
+    if ((await mongo.db.collection('users').countDocuments()) === 0) await seed(mongo.db, { geoFile: TEST_GEO_FILE })
   } else {
     await syncAdminAccount(mongo.db)
   }
@@ -138,20 +144,12 @@ export async function buildApp() {
   await registerRefresh(app)
   await registerRecords(app)
   await registerMobility(app)
-  await registerDemoTraffic(app)
-  await registerCarla(app)
   await registerVision(app)
-  await registerViolations(app)
   await registerCvFrames(app)
-  await registerKnowledge(app)
-  await registerAiAdmin(app)
   await registerSystem(app)
   registerSocket(app)
 
-  const workers = await startAiWorkers(mongo.db, storage, bus)
-
   app.addHook('onClose', async () => {
-    for (const worker of workers) await worker.close().catch(() => undefined)
     await mongo.close()
   })
   return app
@@ -181,7 +179,7 @@ function registerSocket(app: FastifyInstance) {
         return
       }
       const unsubscribe = app.bus.subscribe((channel, event) => {
-        if (!canSee(doc.role, doc, channel, event)) return
+        if (!canSee(doc.role, { districts: doc.districts ?? [], checkpointIds: doc.checkpointIds ?? [] }, channel, event)) return
         if (socket.readyState === 1) socket.send(JSON.stringify({ type: channel, payload: event }))
       })
       socket.on('close', unsubscribe)
@@ -190,12 +188,9 @@ function registerSocket(app: FastifyInstance) {
   })
 }
 
-function canSee(role: string, doc: { districts?: string[]; checkpointIds?: string[] }, channel: string, event: any) {
+function canSee(role: string, doc: { districts: string[]; checkpointIds: string[] }, channel: string, event: any) {
   if (role === 'TRAFFIC_USER') return false // the Traffic page plays stored recordings only
   if (channel === 'traffic') return hasPermission(role as any, 'traffic:read') || role === 'PUBLIC'
-  if (channel === 'carla-anpr') {
-    return hasPermission(role as any, 'detection:read') || role === 'SUPER_ADMIN'
-  }
   if (channel === 'detections' || channel === 'alerts' || channel === 'tax-alerts') {
     if (!hasPermission(role as any, 'detection:read') && role !== 'SUPER_ADMIN' && !hasPermission(role as any, 'checkpoint:operate')) {
       return false
@@ -204,7 +199,6 @@ function canSee(role: string, doc: { districts?: string[]; checkpointIds?: strin
     if (role === 'CHECKPOINT_USER' && event?.checkpointId && doc.checkpointIds?.length && !doc.checkpointIds.includes(event.checkpointId)) return false
     return true
   }
-  if (channel === 'whatsapp') return role === 'SUPER_ADMIN'
   return false
 }
 

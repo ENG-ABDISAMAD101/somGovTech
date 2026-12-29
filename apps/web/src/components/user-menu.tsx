@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
-import { LayoutDashboard, LogOut, MessageCircle } from 'lucide-react'
+import { LayoutDashboard, LogOut } from 'lucide-react'
 import { hasPermission, type AuthUser } from '@somgov/shared'
 
 function initialsOf(name: string) {
@@ -55,7 +55,6 @@ export function UserMenu({ user, onlyPage, onLogout }: { user: AuthUser; onlyPag
   // A one-page officer's dashboard is their page, and they have nowhere else to go
   const links = [
     { href: onlyPage ?? '/command', label: 'Dashboard', icon: LayoutDashboard, show: Boolean(onlyPage) || hasPermission(user.role, 'report:read') },
-    { href: '/whatsapp', label: 'WhatsApp', icon: MessageCircle, show: !onlyPage && hasPermission(user.role, 'assistant:use') },
   ].filter((link) => link.show)
 
   const item = 'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[13.5px] font-medium outline-none transition'

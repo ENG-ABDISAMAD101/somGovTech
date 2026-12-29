@@ -52,7 +52,7 @@ describe('connected SOMGOV flows', () => {
         vehicleClass: 'truck',
         detectionConfidence: 0.8,
         ocrConfidence: 0.4,
-        source: 'simulated',
+        source: 'recorded',
       },
     })
     assert.equal(low.statusCode, 200, low.body)
@@ -76,49 +76,67 @@ describe('connected SOMGOV flows', () => {
     assert.equal(outage.statusCode, 409)
   })
 
-  it('keeps plates off the public traffic feed', async () => {
-    const response = await app.inject({ method: 'GET', url: '/public/traffic' })
-    assert.equal(response.statusCode, 200)
-    assert.equal(response.body.includes('MGD'), false)
-    assert.equal(response.body.includes('Amina'), false)
+  it('rejects simulated detections sent with the CV service token', async () => {
+    const rejected = await app.inject({
+      method: 'POST',
+      url: '/detections/ingest',
+      headers: { 'x-cv-token': 'test-cv-token' },
+      payload: { cameraId: 'cam-km4', plateRaw: 'MGD-4821', vehicleClass: 'car', detectionConfidence: 0.9, ocrConfidence: 0.9, source: 'simulated' },
+    })
+    assert.equal(rejected.statusCode, 422, rejected.body)
+    assert.equal(rejected.json().error.code, 'SIMULATED_REJECTED')
   })
 
-  it('answers a Somali finance question from finance only', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/public/chat',
-      payload: { message: 'Waa maxay muddada canshuurta baabuurka?', ministryId: 'min-finance' },
-    })
-    const body = response.json()
-    assert.equal(response.statusCode, 200, response.body)
-    assert.match(body.text, /12 bilood/)
-    assert.equal(body.text.includes('caafimaadka'), false)
-    assert.equal(body.citations[0].ministryId, 'min-finance')
+  it('never raises a tax reminder from a confident exact AI reading, but keeps preliminary tax info', async () => {
+    const plates = ['MGD-4821', 'BN-2290', 'SO-10021', 'HJ-4402', 'DG-7781', 'WZ-1503', 'M3L91']
+    const sawRed: string[] = []
+    for (const source of ['live', 'recorded'] as const) {
+      for (const plateRaw of plates) {
+        const r = await app.inject({
+          method: 'POST', url: '/detections/ingest', headers: { 'x-cv-token': 'test-cv-token' },
+          payload: { cameraId: 'cam-km4', plateRaw, vehicleClass: 'car', detectionConfidence: 0.99, ocrConfidence: 0.99, source },
+        })
+        assert.equal(r.statusCode, 200, r.body)
+        if (r.json().taxStatus === 'RED') sawRed.push(plateRaw)
+        assert.equal(r.json().establishesViolation, false)
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.ok(sawRed.length > 0, 'fixture must include an unpaid (RED) vehicle for this test to mean anything')
+    assert.equal(await app.db.collection('notifications').countDocuments({ kind: { $in: ['tax_due', 'tax_due_detection'] } }), 0)
   })
 
-  it('requires WhatsApp identity verification before a tax record', async () => {
-    const first = await app.inject({
-      method: 'POST',
-      url: '/whatsapp/inbound',
-      headers: { authorization: `Bearer ${await login('super@somgov.so')}` },
-      payload: { from: '252611199001', body: 'What is the tax status of MGD4821?' },
-    })
-    assert.equal(first.statusCode, 200, first.body)
-    assert.equal(first.json().reply.includes('GREEN'), false)
-    const second = await app.inject({
-      method: 'POST',
-      url: '/whatsapp/inbound',
-      headers: { authorization: `Bearer ${await login('super@somgov.so')}` },
-      payload: { from: '252611199001', body: '482199' },
-    })
-    assert.match(second.json().reply, /GREEN/)
+  it('exposes payment and deadline summaries beside the legacy tax status', async () => {
+    const access = await login('super@somgov.so')
+    const get = async (plate: string) => (await app.inject({ method: 'GET', url: `/vehicles/lookup?plate=${plate}`, headers: { authorization: `Bearer ${access}` } })).json().vehicle
+    const mgd = await get('MGD-4821')   // GREEN tax, licence expired: independent
+    assert.equal(mgd.taxStatus, 'GREEN'); assert.equal(mgd.taxSummary.paymentStatus, 'paid_verified'); assert.equal(mgd.licenseStatus, 'expired')
+    const bn = await get('BN-2290')     // partly paid, past its due date
+    assert.equal(bn.taxStatus, 'RED'); assert.equal(bn.taxSummary.paymentStatus, 'partially_paid'); assert.equal(bn.taxSummary.outstandingBalance, 300); assert.equal(bn.taxSummary.overdueCount, 1)
+    const so = await get('SO-10021')    // no assessment
+    assert.equal(so.taxStatus, 'GRAY'); assert.equal(so.taxSummary.paymentStatus, 'no_assessment'); assert.equal(so.taxSummary.missingAssessment, true)
+  })
+
+  it('refuses to rewrite financial records through a vehicle update, and leaves them intact', async () => {
+    const access = await login('super@somgov.so')
+    const before = await app.db.collection('taxAssessments').find({ vehicleId: 'veh-bn2290' }).toArray()
+    const payBefore = await app.db.collection('taxPayments').find({ vehicleId: 'veh-bn2290' }).toArray()
+    const r = await app.inject({ method: 'PATCH', url: '/vehicles/veh-bn2290', headers: { authorization: `Bearer ${access}` }, payload: { taxStatus: 'GREEN', color: 'green' } })
+    assert.equal(r.statusCode, 403, r.body)
+    assert.equal(r.json().error.code, 'TAX_STATUS_PROTECTED')
+    assert.deepEqual(await app.db.collection('taxAssessments').find({ vehicleId: 'veh-bn2290' }).toArray(), before)
+    assert.deepEqual(await app.db.collection('taxPayments').find({ vehicleId: 'veh-bn2290' }).toArray(), payBefore)
+    assert.notEqual((await app.db.collection('vehicles').findOne({ _id: 'veh-bn2290' }))?.color, 'green')   // refused before any write
+    const ok = await app.inject({ method: 'PATCH', url: '/vehicles/veh-bn2290', headers: { authorization: `Bearer ${access}` }, payload: { color: 'maroon' } })
+    assert.equal(ok.statusCode, 200, ok.body)   // ordinary updates still work
   })
 
   it('runs the connected demo', async () => {
     const access = await login('super@somgov.so')
     const response = await app.inject({ method: 'POST', url: '/demo/run', headers: { authorization: `Bearer ${access}` } })
     assert.equal(response.statusCode, 200, response.body)
-    assert.equal(response.json().steps.length, 11)
-    assert.match(response.json().steps[10].detail, /12 bilood/)
+    // Steps 10–11 (assistant question and cited answer) moved to archive/government-ai with the RAG module.
+    assert.equal(response.json().steps.length, 9)
+    assert.equal(response.json().steps[3].title, 'Tax and licence')
   })
 })

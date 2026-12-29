@@ -1,0 +1,36 @@
+{
+  "versions": {
+    "ultralytics": "8.4.264",
+    "torch": "2.14.1+cu130",
+    "torchvision": "0.29.1+cu130",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.32.0",
+    "onnxslim": "0.1.101",
+    "boto3": "1.45.8",
+    "numpy": "2.4.6",
+    "pillow": "13.0.0",
+    "opencv-python": "5.1.0.95"
+  },
+  "python": "3.13.18",
+  "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "gpu": "Tesla T4",
+  "seed": 42,
+  "train_seconds": 2132.904037475586,
+  "pins": [
+    "ultralytics==8.4.264",
+    "onnx==1.24.0",
+    "onnxruntime==1.32.0",
+    "onnxslim==0.1.101",
+    "boto3>=1.34"
+  ],
+  "config": {
+    "model": "yolo11n.pt",
+    "epochs": 20,
+    "imgsz": 640,
+    "batch": 16,
+    "patience": 10,
+    "optimizer": "auto",
+    "seed": 42,
+    "onnx_opset": 12
+  }
+}

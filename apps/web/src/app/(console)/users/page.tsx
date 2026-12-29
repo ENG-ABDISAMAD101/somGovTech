@@ -173,7 +173,7 @@ export default function UsersPage() {
     email: '',
     password: '',
     role: 'TRAFFIC_USER',
-    district: DISTRICTS[0] ?? 'Hodan',
+    district: (DISTRICTS[0] ?? 'Hodan') as string,
     checkpointId: '',
     addressQuery: '',
     placeId: '' as string,
@@ -184,7 +184,7 @@ export default function UsersPage() {
 
   const [assignForm, setAssignForm] = useState({
     role: 'TRAFFIC_USER',
-    district: DISTRICTS[0] ?? 'Hodan',
+    district: (DISTRICTS[0] ?? 'Hodan') as string,
     checkpointId: '',
     addressQuery: '',
     placeId: '' as string,

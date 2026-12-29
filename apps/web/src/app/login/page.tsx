@@ -10,6 +10,7 @@ import { LoginShowcase } from '@/components/login-showcase'
 import { useAuth } from '@/lib/auth'
 import { useI18n } from '@/lib/i18n'
 import { useTheme } from '@/lib/theme'
+import { DARK_MODE_ENABLED } from '@/lib/theme-script'
 
 export default function LoginPage() {
   const { login, confirmMfa } = useAuth()
@@ -64,7 +65,7 @@ export default function LoginPage() {
       className={`login-panel relative min-h-screen ${dark ? 'bg-[#000000] text-white' : 'bg-white text-[#0a0a0a]'}`}
       data-theme={dark ? 'dark' : 'light'}
     >
-      <button
+      {DARK_MODE_ENABLED ? <button
         type="button"
         onClick={(event) => toggleTheme(event)}
         aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -73,7 +74,7 @@ export default function LoginPage() {
         }`}
       >
         {dark ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
-      </button>
+      </button> : null}
 
       <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
         <LoginShowcase dark={dark} />
