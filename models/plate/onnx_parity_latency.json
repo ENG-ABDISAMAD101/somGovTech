@@ -1,0 +1,24 @@
+{
+  "parity": {
+    "images": 40,
+    "same_detection_count": 38,
+    "pt_boxes": 51,
+    "onnx_boxes": 53,
+    "matched": 51,
+    "mean_matched_iou": 0.9813687929715943,
+    "min_matched_iou": 0.8749157487634741,
+    "max_conf_diff": 0.11228635907173157
+  },
+  "latency": {
+    "pytorch_cpu": {
+      "median_ms": 115.46822999980577,
+      "p95_ms": 138.29390850009986
+    },
+    "onnx_cpu": {
+      "median_ms": 90.19449400011581,
+      "p95_ms": 104.55309925023356
+    },
+    "cpu_count": 2,
+    "note": "end-to-end predict() incl. preprocess+NMS on the Colab CPU; not the project laptop"
+  }
+}

@@ -1,7 +1,8 @@
 """Stdlib CV HTTP server for environments that block pydantic/FastAPI natives.
 
-Supports live plate OCR via OpenCV + RapidOCR (glare / shadow / far plates).
-Never invents a plate when OCR fails.
+Supports live plate detection (learned ONNX detector, plate_detector.py) + OCR via RapidOCR.
+Never invents a plate when detection or OCR fails. Simulated demo output exists only when
+CV_ALLOW_SIMULATED=1, is always labelled source="simulated", and is never ingested.
 """
 
 from __future__ import annotations
@@ -45,6 +46,11 @@ THRESHOLD = float(os.getenv("OCR_CONFIDENCE_THRESHOLD", "0.75"))
 PORT = int(os.getenv("CV_PORT") or os.getenv("CV_SERVICE_PORT") or "8000")
 INGEST_TOKEN = (os.getenv("CV_INGEST_TOKEN") or "dev-cv-ingest-token").strip()
 DEFAULT_TOKEN = "dev-cv-ingest-token"
+ALLOW_SIMULATED = os.getenv("CV_ALLOW_SIMULATED", "0").strip().lower() in {"1", "true", "yes"}
+SIM_DISABLED = {
+    "error": "Simulated detections are disabled",
+    "hint": "Set CV_ALLOW_SIMULATED=1 for a labelled demo. Real detection uses /detect/frame or /detect/upload.",
+}
 
 
 def _token_ok(token: str | None) -> bool:
@@ -57,13 +63,14 @@ def _token_ok(token: str | None) -> bool:
 
 
 def sample(source: str = "simulated", plate: str = "MGD-4821") -> dict:
+    """Demo-only fixture. Always labelled simulated, whatever `source` the caller asked for."""
     return {
         "plate": plate,
         "vehicleClass": "car",
         "detectionConfidence": 0.94,
-        "ocrConfidence": 0.91 if source == "simulated" else 0.96,
-        "source": source,
-        "note": "SIMULATED / DEMO detection from the stdlib CV adapter.",
+        "ocrConfidence": 0.91,
+        "source": "simulated",
+        "note": "SIMULATED / DEMO fixture from the stdlib CV adapter, not real inference. Never ingest this.",
         "establishesViolation": False,
         "trackId": "trk-demo-1",
     }
@@ -103,9 +110,10 @@ def read_frame(file_bytes: bytes, crop: bool = False) -> dict:
         handle.write(file_bytes)
         path = Path(handle.name)
     try:
-        from plate_vision import read_plates_from_path
+        from plate_vision import read_plates_from_path, summarize_result
 
         detections, debug = read_plates_from_path(path, fast=True, crop=crop)
+        summary = summarize_result(detections, debug)
         best = detections[0] if detections else None
         payload_dets = [
             {
@@ -113,6 +121,14 @@ def read_frame(file_bytes: bytes, crop: bool = False) -> dict:
                 "ocrConfidence": d.ocr_confidence,
                 "bbox": d.bbox,
                 "note": d.note,
+                "detector": d.detector,
+                "detectionConfidence": d.detection_confidence,
+                "rawText": d.raw_text,
+                "formatStatus": d.format_status,
+                "normalizedFull": d.normalized_full,
+                "headerText": d.header_text,
+                "parseStatus": d.parse_status,
+                "reviewReasons": d.review_reasons,
             }
             for d in detections
         ]
@@ -124,14 +140,19 @@ def read_frame(file_bytes: bytes, crop: bool = False) -> dict:
             "note": (
                 f"CV multi-plate — {len(detections)} lock(s)."
                 if detections
-                else f"No plate locks. {debug.get('note') or debug.get('raw') or ''}".strip()
+                else f"No plate locks (plateDetector status={(debug.get('plateDetector') or {}).get('status')}). "
+                "An empty result is not evidence that the vehicle is unregistered."
             ),
             "cameraId": "live-cam",
             "establishesViolation": False,
             "debug": debug,
             "detections": payload_dets,
             "vehicleClass": "car",
-            "detectionConfidence": 0.9 if best else 0.2,
+            "detector": debug.get("detector"),
+            "plateDetectorStatus": (debug.get("plateDetector") or {}).get("status"),
+            **summary,
+            # Real learned-detector confidence; 0.0 when the heuristic located it (not measured) or nothing was found.
+            "detectionConfidence": (best.detection_confidence or 0.0) if best else 0.0,
         }
     except Exception as exc:
         return {
@@ -181,6 +202,7 @@ class Handler(BaseHTTPRequestHandler):
                 opencv = True
             except Exception:
                 opencv = False
+            import plate_detector as pdet
             return self._json(
                 200,
                 {
@@ -189,10 +211,20 @@ class Handler(BaseHTTPRequestHandler):
                     "yolo": yolo,
                     "opencv": opencv,
                     "threshold": THRESHOLD,
+                    "plateDetector": {
+                        "mode": pdet.detector_mode(),
+                        "modelPresent": pdet.model_present(),
+                        "model": str(pdet.default_model_path()),
+                        "heuristicFallback": pdet.heuristic_fallback_enabled(),
+                        "thresholdsValidated": False,
+                    },
+                    "simulatedAllowed": ALLOW_SIMULATED,
                 },
             )
         if path == "/detect/sample":
-            return self._json(200, sample("recorded"))
+            if not ALLOW_SIMULATED:
+                return self._json(409, SIM_DISABLED)
+            return self._json(200, sample())
         return self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -222,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "plate": result.get("plate") or "",
                         "vehicleClass": result.get("vehicleClass", "car"),
-                        "detectionConfidence": result.get("detectionConfidence", 0.2),
+                        "detectionConfidence": result.get("detectionConfidence", 0.0),
                         "ocrConfidence": result.get("ocrConfidence", 0.0),
                         "source": result.get("source", "live"),
                         "note": result.get("note", ""),
@@ -236,7 +268,12 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8") or "{}")
         except json.JSONDecodeError:
             body = {}
-        if path in {"/detect", "/ingest"}:
+        if path == "/ingest":
+            # Simulated detections must never enter real ingestion.
+            return self._json(409, {**SIM_DISABLED, "error": "Simulated ingestion is disabled"})
+        if path == "/detect":
+            if not ALLOW_SIMULATED:
+                return self._json(409, SIM_DISABLED)
             return self._json(200, sample(body.get("source", "simulated"), body.get("plateHint") or "MGD-4821"))
         return self._json(404, {"error": "not found"})
 

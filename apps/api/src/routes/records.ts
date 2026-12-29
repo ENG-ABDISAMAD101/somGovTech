@@ -14,6 +14,8 @@ import {
   vehiclePatchSchema,
 } from '@somgov/shared'
 import { audit } from '../audit'
+import { isDemoMode } from '../test-env'
+import { assertTaxOverrideAllowed } from '../tax-protect'
 import { invalidateLiveRegistryCache, presentVehicle } from '../domain'
 import { assertScope, requirePermission } from '../guard'
 import { HttpError, parse, pub } from '../http'
@@ -263,6 +265,10 @@ export async function registerRecords(app: FastifyInstance) {
     }
 
     const body = parse(vehiclePatchSchema, payload)
+    // Refuse BEFORE any write: a forced tax status would delete and recreate assessments and payments.
+    if (body.taxStatus) {
+      assertTaxOverrideAllowed({ demoMode: isDemoMode(), role: req.authUser!.role, vehicleSource: before.source })
+    }
     if (image && !image.mimetype.startsWith('image/')) {
       throw new HttpError(400, 'Upload an image file', 'VALIDATION')
     }
@@ -307,6 +313,12 @@ export async function registerRecords(app: FastifyInstance) {
     }
 
     if (body.taxStatus) {
+      // Demo-only override (guarded above). Keep a snapshot of what is replaced so the change is reviewable.
+      const replaced = {
+        assessments: await app.db.collection('taxAssessments').find({ vehicleId: id }).toArray(),
+        payments: await app.db.collection('taxPayments').find({ vehicleId: id }).toArray(),
+      }
+      await audit(req, { action: 'tax:demo-override', resource: 'vehicle', resourceId: id, before: replaced, after: { taxStatus: body.taxStatus } })
       await setVehicleTaxStatus(app, id, body.taxStatus)
     }
 
@@ -406,10 +418,13 @@ export async function registerRecords(app: FastifyInstance) {
 
   app.post('/tax/assessments', { preHandler: requirePermission('tax:write') }, async (req) => {
     const body = parse(assessmentSchema, req.body)
-    await mustVehicle(app, body.vehicleId)
+    const vehicle = await mustVehicle(app, body.vehicleId)
+    const duplicate = await app.db.collection('taxAssessments').findOne({ vehicleId: body.vehicleId, period: body.period })
+    if (duplicate) throw new HttpError(409, `This vehicle already has an assessment for ${body.period}`, 'DUPLICATE_ASSESSMENT')
     const id = randomUUID()
     await app.db.collection('taxAssessments').insertOne({ _id: id, ...body, createdAt: new Date().toISOString() })
     await audit(req, { action: 'tax:assess', resource: 'assessment', resourceId: id, after: body })
+    invalidateLiveRegistryCache([String(vehicle.plate?.normalized || vehicle.plate?.raw || '')])
     return { id, ...body }
   })
 
@@ -421,21 +436,45 @@ export async function registerRecords(app: FastifyInstance) {
 
   app.post('/tax/payments', { preHandler: requirePermission('tax:write') }, async (req) => {
     const body = parse(paymentSchema, req.body)
+    // The cashier confirms the money was received: the payment is recorded and verified in one step.
+    const confirmReceived = (req.body as { confirmReceived?: unknown } | undefined)?.confirmReceived === true
+    return withPaymentLock(body.assessmentId, async () => {
     const assessment = await app.db.collection('taxAssessments').findOne({ _id: body.assessmentId })
     if (!assessment) throw new HttpError(404, 'Assessment not found', 'NOT_FOUND')
+    // Guard against double clicks, repeated references and paying more than is assessed.
+    const existing = await app.db.collection('taxPayments').find({ assessmentId: body.assessmentId }).toArray()
+    if (body.reference && existing.some((row) => row.reference && row.reference === body.reference)) {
+      throw new HttpError(409, 'A payment with this reference is already recorded', 'DUPLICATE_PAYMENT')
+    }
+    const recent = Date.now() - 15_000
+    if (existing.some((row) => row.amount === body.amount && row.method === body.method && new Date(row.paidAt).getTime() > recent)) {
+      throw new HttpError(409, 'An identical payment was just recorded. Wait before repeating it.', 'DUPLICATE_PAYMENT')
+    }
+    const recorded = existing.reduce((sum, row) => sum + Number(row.amount || 0), 0)
+    if (recorded + body.amount > Number(assessment.amount) + 0.0001) {
+      throw new HttpError(409, `Payment exceeds the remaining balance (${Math.max(0, Number(assessment.amount) - recorded)})`, 'OVERPAYMENT')
+    }
     const id = randomUUID()
-    const payment = { _id: id, ...body, vehicleId: assessment.vehicleId, verified: false, paidAt: new Date().toISOString() }
+    const stamped = new Date().toISOString()
+    const payment = { _id: id, ...body, vehicleId: assessment.vehicleId, verified: confirmReceived, ...(confirmReceived ? { verifiedBy: req.authUser!.id, verifiedAt: stamped } : {}), paidAt: stamped }
     await app.db.collection('taxPayments').insertOne(payment)
     await audit(req, { action: 'tax:pay', resource: 'payment', resourceId: id, after: pub(payment) })
+    if (confirmReceived) await audit(req, { action: 'tax:verify', resource: 'payment', resourceId: id, before: { verified: false }, after: { verified: true, receivedConfirmed: true } })
+    const payer = await app.db.collection('vehicles').findOne({ _id: assessment.vehicleId })
+    invalidateLiveRegistryCache([String(payer?.plate?.normalized || payer?.plate?.raw || '')])
     return pub(payment)
+    })
   })
 
   app.post('/tax/payments/:id/verify', { preHandler: requirePermission('tax:write') }, async (req) => {
     const id = (req.params as { id: string }).id
     const payment = await app.db.collection('taxPayments').findOne({ _id: id })
     if (!payment) throw new HttpError(404, 'Payment not found', 'NOT_FOUND')
+    if (payment.verified) throw new HttpError(409, 'Payment is already verified', 'ALREADY_VERIFIED')
     await app.db.collection('taxPayments').updateOne({ _id: id }, { $set: { verified: true, verifiedBy: req.authUser!.id, verifiedAt: new Date().toISOString() } })
     await audit(req, { action: 'tax:verify', resource: 'payment', resourceId: id, before: { verified: payment.verified }, after: { verified: true } })
+    const payer = await app.db.collection('vehicles').findOne({ _id: payment.vehicleId })
+    invalidateLiveRegistryCache([String(payer?.plate?.normalized || payer?.plate?.raw || '')])
     return { id, verified: true }
   })
 
@@ -454,8 +493,11 @@ export async function registerRecords(app: FastifyInstance) {
     const payments = await app.db.collection('taxPayments').find().toArray()
     const outstanding = assessments
       .map((assessment) => {
-        const paid = payments.filter((payment) => payment.assessmentId === assessment._id).reduce((sum, payment) => sum + payment.amount, 0)
-        return { ...pub(assessment), amountPaid: paid, balance: Math.max(0, assessment.amount - paid) }
+        const mine = payments.filter((payment) => payment.assessmentId === assessment._id)
+        const recorded = mine.reduce((sum, payment) => sum + payment.amount, 0)
+        // Only verified payments reduce the balance; recorded-but-unverified money is reported separately.
+        const paid = mine.filter((payment) => payment.verified).reduce((sum, payment) => sum + payment.amount, 0)
+        return { ...pub(assessment), amountPaid: paid, verifiedAmount: paid, pendingVerificationAmount: Math.max(0, recorded - paid), balance: Math.max(0, assessment.amount - paid) }
       })
       .filter((row) => row.balance > 0.001)
     return { outstanding }
@@ -478,6 +520,20 @@ export async function registerRecords(app: FastifyInstance) {
     await audit(req, { action: 'inspection:create', resource: 'inspection', resourceId: id })
     return pub(inspection)
   })
+}
+
+/** One payment per assessment at a time, so two concurrent requests cannot both pass the balance check. */
+const paymentLocks = new Map<string, Promise<unknown>>()
+async function withPaymentLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = paymentLocks.get(key) ?? Promise.resolve()
+  const run = previous.catch(() => undefined).then(fn)
+  const tail = run.catch(() => undefined)
+  paymentLocks.set(key, tail)
+  try {
+    return await run
+  } finally {
+    if (paymentLocks.get(key) === tail) paymentLocks.delete(key)
+  }
 }
 
 async function mustVehicle(app: FastifyInstance, id: string) {

@@ -11,6 +11,7 @@
     "test": "pnpm --filter @somgov/shared test && pnpm --filter @somgov/api test",
     "typecheck": "pnpm -r --if-present typecheck",
     "seed": "pnpm --filter @somgov/api seed",
+    "seed:cloud": "pnpm --filter @somgov/api seed:cloud",
     "smoke": "node scripts/smoke.mjs",
     "load": "node scripts/load-smoke.mjs",
     "lint": "eslint ."

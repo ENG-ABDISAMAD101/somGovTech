@@ -54,4 +54,4 @@ pnpm smoke   # API must be running
 
 Next.js · Fastify · MongoDB · Redis (optional event bus) · MinIO/S3 · MapLibre · CV / OCR (cv-service, vision-worker)
 
-See `PLAN.md` and `docs/`.
+See `PLAN.md`, `docs/` and the handover guide `docs/HANDOVER.md`.

@@ -43,8 +43,15 @@ export async function maybeAlertTaxDue(
     cameraId: string
     source: string
     bus?: EventBus | null
+    /**
+     * Must be set true only by a path where a person (or a non-AI registry list) has confirmed the identity.
+     * A plate read by OCR or by the legacy heuristic, however confident or exact, is an unverified AI
+     * observation and never raises a reminder. No automatic caller sets this.
+     */
+    humanVerified?: boolean
   },
 ) {
+  if (input.humanVerified !== true) return { skipped: 'unverified_ai_observation' as const }
   if (process.env.TAX_ALERTS === 'false') return { skipped: 'disabled' as const }
   if (!ALERT_SOURCES.has(input.source)) return { skipped: 'not_ops_feed' as const }
   if (input.taxStatus !== 'RED') return { skipped: 'not_due' as const }

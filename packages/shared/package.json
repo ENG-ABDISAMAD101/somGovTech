@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "tsx --test src/plate.test.ts src/status.test.ts src/rbac.test.ts",
+    "test": "tsx --test src/plate.test.ts src/status.test.ts src/tax-summary.test.ts src/rbac.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

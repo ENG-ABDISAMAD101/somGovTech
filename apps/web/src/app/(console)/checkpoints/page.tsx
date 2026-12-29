@@ -80,6 +80,9 @@ function normalizePlate(value?: string | null) {
   return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
 
+/** Keep false: AI observations are preliminary and never raise tax reminders on their own. */
+const SHOW_UNVERIFIED_TAX_ALERTS = false
+
 function plateText(alert: CheckpointAlert | null | undefined) {
   if (!alert?.plate) return ''
   if (typeof alert.plate === 'string') return alert.plate
@@ -449,7 +452,7 @@ export default function CheckpointPage() {
       const key = alertKey(incoming)
       return [incoming, ...current.filter((row) => alertKey(row) !== key)].slice(0, 40)
     })
-    toast.error(`Tax due · ${plateText(incoming) || 'Unknown plate'}`, {
+    toast(`Payment reminder (preliminary) · ${plateText(incoming) || 'Unknown plate'}`, {
       description: [
         incoming.color ? `Colour ${incoming.color}` : null,
         incoming.category ? categoryLabel(incoming.category) : null,
@@ -464,6 +467,9 @@ export default function CheckpointPage() {
 
   // A monitoring event fired: check the registry. Only a RED registry status becomes a tax-due alert.
   async function checkTaxForEvent(event: TrafficEvent) {
+    // Disabled: a browser-side alert built from an unverified AI reading must never become a tax reminder.
+    // Reminders come only from the server after a person has verified the observation.
+    if (!SHOW_UNVERIFIED_TAX_ALERTS) return
     const camera = monitorRef.current
     const raw = String(event.plateNumber || '')
     const key = normalizePlate(raw)
@@ -518,7 +524,7 @@ export default function CheckpointPage() {
     if (!payload) return
     const incoming: CheckpointAlert = {
       ...payload,
-      kind: payload.kind || (event.type === 'tax-alerts' || payload.taxStatus === 'RED' ? 'tax_due' : 'detection'),
+      kind: payload.kind || (event.type === 'tax-alerts' ? 'tax_due' : 'detection'),
       seenAt: Date.now(),
     }
     if (isTaxDueAlert(incoming)) {
@@ -562,8 +568,9 @@ export default function CheckpointPage() {
   // One registry plate per minute; a plate already on the live feed is not repeated.
   const turn = due.vehicles.length ? Math.floor(Math.max(0, now - due.since) / DUE_ROTATE_MS) % due.vehicles.length : 0
   const candidate = due.vehicles[turn]
-  const dueNow =
-    candidate && !taxFeed.some((row) => normalizePlate(plateText(row)) === normalizePlate(candidate.plate)) ? candidate : null
+  // Registry records are listed together and labelled; they are never presented as camera alerts.
+  const dueNow = null as DueVehicle | null
+  void candidate
   const secondsLeft = 60 - Math.floor((Math.max(0, now - due.since) % DUE_ROTATE_MS) / 1000)
 
   // Profile for the plate in the search box. Hidden when the search is empty.
@@ -599,6 +606,7 @@ export default function CheckpointPage() {
   const profileColour = registryVehicle?.color ?? profileAlert?.color ?? null
   const profileCategory = registryVehicle?.category ?? profileAlert?.category ?? null
   const taxStatus = registryVehicle?.taxStatus ?? profileAlert?.taxStatus ?? null
+  const regSum = (registryVehicle as { taxSummary?: { totalAssessed?: number; totalVerified?: number; outstandingBalance?: number } } | null)?.taxSummary
   const showProfile = key.length > 0
   // Lookup for the typed plate has not come back yet.
   const profileLoading = showProfile && !error && normalizePlate(result?.plate) !== key
@@ -606,10 +614,10 @@ export default function CheckpointPage() {
 
   const taxTone =
     taxStatus === 'RED'
-      ? { label: 'Tax due', frame: 'border-rose-500 shadow-[0_0_0_6px_rgba(244,63,94,0.22),0_20px_40px_-12px_rgba(244,63,94,0.5)]', text: 'text-rose-300' }
+      ? { label: 'Unpaid / part-paid', frame: 'border-rose-500 shadow-[0_0_0_6px_rgba(244,63,94,0.22),0_20px_40px_-12px_rgba(244,63,94,0.5)]', text: 'text-rose-300' }
       : taxStatus === 'GREEN'
-        ? { label: 'Tax valid', frame: 'border-emerald-400 shadow-[0_0_0_6px_rgba(52,211,153,0.22),0_20px_40px_-12px_rgba(52,211,153,0.5)]', text: 'text-emerald-300' }
-        : { label: 'Tax not checked', frame: 'border-white/30 shadow-[0_20px_40px_-12px_rgba(0,0,0,0.5)]', text: 'text-slate-300' }
+        ? { label: 'Paid', frame: 'border-emerald-400 shadow-[0_0_0_6px_rgba(52,211,153,0.22),0_20px_40px_-12px_rgba(52,211,153,0.5)]', text: 'text-emerald-300' }
+        : { label: 'Tax not assigned', frame: 'border-white/30 shadow-[0_20px_40px_-12px_rgba(0,0,0,0.5)]', text: 'text-slate-300' }
 
   return (
     <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-5">
@@ -620,84 +628,14 @@ export default function CheckpointPage() {
             {workspace?.checkpoint?.name || t('nav.checkpoints')}
           </h1>
           <p className="mt-1 max-w-xl text-sm text-[#6b7280]">
-            Tax-due plates from the monitoring video stay on the feed for one minute. Registry tax-due plates take turns, one per minute.
+            Look up a plate or use a camera image for a preliminary reading. Results are unverified observations, never a confirmed identity or violation.
           </p>
-        </div>
-        <div className="flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-medium text-[#374151] shadow-sm">
-          <Radio className="h-3.5 w-3.5 text-emerald-600" />
-          Live alerts
-          <span className="rounded-full bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
-            {taxFeed.filter((row) => !row.read).length} tax due
-          </span>
         </div>
       </header>
 
       {error ? <p className="rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</p> : null}
 
-      {showProfile && profileLoading ? <ProfileSkeleton /> : null}
-      {showProfile && !profileLoading ? (
-        <section className="overflow-hidden rounded-[28px] bg-white shadow-[0_30px_60px_-24px_rgba(15,23,42,0.35)] ring-1 ring-slate-900/5">
-          <div className="grid lg:grid-cols-[340px_1fr]">
-            <div
-              className="relative flex flex-col items-center justify-center gap-6 overflow-hidden px-8 py-10 text-white"
-              style={{ background: `radial-gradient(120% 90% at 20% 0%, ${colourHex(profileColour)} 0%, #0b1220 78%)` }}
-            >
-              <div className="pointer-events-none absolute inset-0 opacity-[0.10] [background-image:radial-gradient(#fff_1px,transparent_1px)] [background-size:16px_16px]" />
-              <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/10 blur-2xl" />
-              <div className={`relative flex h-44 w-44 items-center justify-center overflow-hidden rounded-full border-[4px] bg-white/[0.07] backdrop-blur ${taxTone.frame}`}>
-                {photoUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={photoUrl} alt={`Registered vehicle ${plateText(profileAlert) || registryVehicle?.plate?.raw || key}`} className="h-full w-full object-cover" />
-                ) : (
-                  <VehicleSilhouette
-                    category={profileCategory}
-                    colour={profileColour}
-                    className="h-full w-full p-6 drop-shadow-[0_14px_18px_rgba(0,0,0,0.5)]"
-                  />
-                )}
-              </div>
-              <p className={`relative text-sm font-semibold uppercase tracking-[0.2em] ${taxTone.text}`}>{taxTone.label}</p>
-              <div className="relative rounded-xl border-2 border-slate-900 bg-white px-5 py-2 font-mono text-3xl font-bold tracking-[0.22em] text-slate-900 shadow-[0_10px_24px_rgba(0,0,0,0.4)]">
-                {plateText(profileAlert) || registryVehicle?.plate?.raw || key}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-6 p-6 sm:p-8">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">Vehicle profile</p>
-                  <h2 className="mt-1 text-2xl font-semibold text-slate-900">
-                    {registryVehicle?.owner?.name || profileAlert?.ownerName || 'Owner not on file'}
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-500">{NOT_A_VIOLATION}</p>
-                </div>
-                {registryVehicle ? <SourceBadge source={registryVehicle.source} /> : null}
-              </div>
-
-              {notInRegistry ? (
-                <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200">
-                  {t('detection.missingRegistry')}
-                </p>
-              ) : null}
-
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                <Field label="Class">{profileCategory ? categoryLabel(profileCategory) : '—'}</Field>
-                <Field label="Owner phone">{registryVehicle?.owner?.phone || 'Not on file'}</Field>
-                <Field label="District">
-                  <span className="inline-flex items-center gap-1.5">
-                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                    {registryVehicle?.district || registryVehicle?.owner?.district || 'Not on file'}
-                  </span>
-                </Field>
-                <Field label="Camera">{profileAlert?.cameraName || profileAlert?.cameraId || '—'}</Field>
-                <Field label="Detected">{profileAlert ? formatWhen(profileAlert.at || profileAlert.timestamp) : '—'}</Field>
-              </div>
-            </div>
-          </div>
-        </section>
-      ) : null}
-
-      <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
+      <div className="grid gap-5">
         <section className="space-y-5">
           <div className="rounded-3xl border border-[#E5E7EB] bg-white p-4 shadow-sm">
             <form onSubmit={(event) => search(event)} className="relative">
@@ -799,77 +737,75 @@ export default function CheckpointPage() {
           ) : null}
         </section>
 
-        <aside className="space-y-4">
-          <div className="overflow-hidden rounded-3xl border border-[#E5E7EB] bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-[#E5E7EB] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-rose-600" />
-                <h2 className="text-sm font-semibold text-[#111827]">Tax due · last minute</h2>
-              </div>
-              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">{taxFeed.length + (dueNow ? 1 : 0)}</span>
-            </div>
-            <ul className="max-h-[620px] divide-y divide-[#F3F4F6] overflow-y-auto">
-              {taxFeed.map((alert) => {
-                const p = plateText(alert)
-                const active = key && normalizePlate(p) === key
-                return (
-                  <li key={alertKey(alert)}>
-                    <button
-                      type="button"
-                      className={`flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-[#FFF5F5] ${active ? 'bg-rose-50' : ''} ${alert.read ? 'opacity-60' : ''}`}
-                      onClick={() => selectPlate(p)}
-                    >
-                      <MiniAvatar category={alert.category} colour={alert.color} />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-[15px] font-semibold tracking-[0.12em] text-[#111827]">{p || alert.title || 'Alert'}</p>
-                        <p className="mt-0.5 truncate text-xs text-[#6b7280]">
-                          {[alert.color, alert.category ? categoryLabel(alert.category) : null, alert.ownerName]
-                            .filter(Boolean)
-                            .join(' · ') || 'Tax reminder'}
-                        </p>
-                        {alert.videoTimestamp !== undefined ? (
-                          <p className="mt-0.5 font-mono text-[11px] text-[#9CA3AF]">Video {fmtClock(alert.videoTimestamp)}</p>
-                        ) : null}
-                      </div>
-                      {!alert.read ? <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" /> : null}
-                    </button>
-                  </li>
-                )
-              })}
-              {dueNow ? (
-                <li key={`due-${dueNow.id}`}>
-                  <button
-                    type="button"
-                    className={`flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-[#FFF5F5] ${key === normalizePlate(dueNow.plate) ? 'bg-rose-50' : ''}`}
-                    onClick={() => selectPlate(dueNow.plate)}
-                  >
-                    <MiniAvatar category={dueNow.category} colour={dueNow.color} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-mono text-[15px] font-semibold tracking-[0.12em] text-[#111827]">{dueNow.plate}</p>
-                      <p className="mt-0.5 truncate text-xs text-[#6b7280]">
-                        {[dueNow.color, dueNow.category ? categoryLabel(dueNow.category) : null, dueNow.ownerName]
-                          .filter(Boolean)
-                          .join(' · ') || 'Tax reminder'}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
-                        From the registry, not a camera sighting
-                        {due.vehicles.length > 1 ? ` · ${turn + 1} of ${due.vehicles.length} · next in ${secondsLeft}s` : ''}
-                      </p>
-                    </div>
-                  </button>
-                </li>
-              ) : null}
-              {!taxFeed.length && !dueNow && !error && !due.since ? (
-                <li>
-                  <ListSkeleton rows={3} />
-                </li>
-              ) : !taxFeed.length && !dueNow ? (
-                <li className="px-4 py-8 text-center text-sm text-[#9CA3AF]">No tax-due plates.</li>
-              ) : null}
-            </ul>
-          </div>
-        </aside>
       </div>
+
+      {showProfile && profileLoading ? <ProfileSkeleton /> : null}
+      {showProfile && !profileLoading ? (
+        <section className="overflow-hidden rounded-[28px] bg-white shadow-[0_30px_60px_-24px_rgba(15,23,42,0.35)] ring-1 ring-slate-900/5">
+          <div className="grid lg:grid-cols-[340px_1fr]">
+            <div
+              className="relative flex flex-col items-center justify-center gap-6 overflow-hidden px-8 py-10 text-white"
+              style={{ background: `radial-gradient(120% 90% at 20% 0%, ${colourHex(profileColour)} 0%, #0b1220 78%)` }}
+            >
+              <div className="pointer-events-none absolute inset-0 opacity-[0.10] [background-image:radial-gradient(#fff_1px,transparent_1px)] [background-size:16px_16px]" />
+              <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/10 blur-2xl" />
+              <div className={`relative flex h-44 w-44 items-center justify-center overflow-hidden rounded-full border-[4px] bg-white/[0.07] backdrop-blur ${taxTone.frame}`}>
+                {photoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={photoUrl} alt={`Registered vehicle ${plateText(profileAlert) || registryVehicle?.plate?.raw || key}`} className="h-full w-full object-cover" />
+                ) : (
+                  <VehicleSilhouette
+                    category={profileCategory}
+                    colour={profileColour}
+                    className="h-full w-full p-6 drop-shadow-[0_14px_18px_rgba(0,0,0,0.5)]"
+                  />
+                )}
+              </div>
+              <p className={`relative text-sm font-semibold uppercase tracking-[0.2em] ${taxTone.text}`}>{taxTone.label}</p>
+              <div className="relative rounded-xl border-2 border-slate-900 bg-white px-5 py-2 font-mono text-3xl font-bold tracking-[0.22em] text-slate-900 shadow-[0_10px_24px_rgba(0,0,0,0.4)]">
+                {plateText(profileAlert) || registryVehicle?.plate?.raw || key}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-6 p-6 sm:p-8">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">Vehicle profile</p>
+                  <h2 className="mt-1 text-2xl font-semibold text-slate-900">
+                    {registryVehicle?.owner?.name || profileAlert?.ownerName || 'Owner not on file'}
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-500">{NOT_A_VIOLATION}</p>
+                </div>
+                {registryVehicle ? <SourceBadge source={registryVehicle.source} /> : null}
+              </div>
+
+              {notInRegistry ? (
+                <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200">
+                  {t('detection.missingRegistry')}
+                </p>
+              ) : null}
+
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                <Field label="Class">{profileCategory ? categoryLabel(profileCategory) : '—'}</Field>
+                <Field label="Registration status">{registryVehicle ? String((registryVehicle as { status?: string }).status ?? 'on record') : 'No demo registry record'}</Field>
+                <Field label="Tax payment">{(registryVehicle as { taxSummary?: { paymentStatus?: string } } | null)?.taxSummary?.paymentStatus?.replace(/_/g, ' ') ?? 'tax not assigned'}</Field>
+                <Field label="Licence">{registryVehicle ? (((registryVehicle as { licenseStatus?: string }).licenseStatus ?? 'unknown').replace(/_/g, ' ')) : '—'}</Field>
+                <Field label="Owner phone">{registryVehicle?.owner?.phone || 'Not on file'}</Field>
+                <Field label="District">
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                    {registryVehicle?.district || registryVehicle?.owner?.district || 'Not on file'}
+                  </span>
+                </Field>
+                {profileAlert ? <Field label="Camera observation">{profileAlert.cameraName || profileAlert.cameraId || 'Camera'} · {formatWhen(profileAlert.at || profileAlert.timestamp)}</Field> : null}
+                <Field label="Assessed">{regSum?.totalAssessed ?? '—'}</Field>
+                <Field label="Verified paid">{regSum?.totalVerified ?? '—'}</Field>
+                <Field label="Outstanding balance">{regSum?.outstandingBalance ?? '—'}</Field>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {capturing ? (
         <PlateCaptureDialog

@@ -14,6 +14,10 @@ type LookupVehicle = {
   color?: string | null
   district?: string
   taxStatus?: TaxStatus
+  taxSummary?: { paymentStatus?: string; totalAssessed?: number; totalVerified?: number; totalPaid?: number; outstandingBalance?: number; pendingVerificationAmount?: number } | null
+  /** Set when the reading needs a person to check it. */
+  review?: boolean
+  owner?: { name?: string } | null
 }
 
 type PlateResponse = {
@@ -23,6 +27,8 @@ type PlateResponse = {
     bbox?: Box
     vehicle?: LookupVehicle | null
     taxStatus?: TaxStatus | null
+    manualReview?: boolean
+    verification?: { outcome?: string }
   }>
 }
 
@@ -46,6 +52,10 @@ type Track = {
   failedReads: number
   nextReadAt: number
   bornAt: number
+  /** Consecutive failed registry requests; shows SERVICE UNAVAILABLE after two. */
+  serviceFailures: number
+  /** When the registry data on this track was last refreshed. */
+  okAt: number
 }
 
 type LastRead = { plate: string; detail: string; tone: string; crop: string | null; ms: number }
@@ -57,17 +67,51 @@ const MAX_DIFF = 30
 const MIN_TEXTURE = 12
 const REVERIFY_MS = 4000
 const FULL_SCAN_AFTER_MS = 4000
+/** Re-anchor boxes and refresh registry data with a full-frame read this often. */
+const REANCHOR_MS = 6000
+/** A plate that has not been confirmed after this long is shown as needing review instead of 'Checking…'. */
+const CHECKING_GIVE_UP_MS = 5000
 
 const TONES = { GREEN: '#34d399', RED: '#fb7185', GRAY: '#cbd5e1', unknown: '#7dd3fc' }
 
-function describe(vehicle: LookupVehicle | null) {
-  if (!vehicle) return { text: 'Not registered', tone: TONES.GRAY }
-  const tax = vehicle.taxStatus === 'GREEN' ? 'TAX PAID' : vehicle.taxStatus === 'RED' ? 'TAX DUE' : 'TAX UNKNOWN'
-  const category = VEHICLE_CATEGORY_LABELS[vehicle.category as keyof typeof VEHICLE_CATEGORY_LABELS] ?? vehicle.category
-  return {
-    text: [tax, category, vehicle.color].filter(Boolean).join(' · '),
-    tone: TONES[vehicle.taxStatus ?? 'GRAY'],
+const AMBER = '#fbbf24'
+
+type Label = { lines: string[]; tone: string; check: boolean }
+
+const money = (n?: number) => (typeof n === 'number' ? String(Math.round(n * 100) / 100) : '0')
+
+/** Compact label drawn above a plate. Uses only what the API returned for this reading. */
+function describeLines(vehicle: LookupVehicle | null): Label {
+  // No match is never a conclusion about registration: the demo registry is fictional and incomplete.
+  if (!vehicle) return { lines: ['NO REGISTRY MATCH · UNVERIFIED'], tone: TONES.unknown, check: false }
+  if (!vehicle.category && !vehicle.taxSummary && !vehicle.taxStatus) {
+    return { lines: [vehicle.review ? 'NEEDS REVIEW' : 'NO REGISTRY MATCH · UNVERIFIED'], tone: vehicle.review ? AMBER : TONES.unknown, check: false }
   }
+  const sum = vehicle.taxSummary
+  const status = sum?.paymentStatus ?? (vehicle.taxStatus === 'GREEN' ? 'paid_verified' : vehicle.taxStatus === 'RED' ? 'unpaid' : 'no_assessment')
+  const label: Record<string, string> = { paid_verified: 'FULLY PAID', partially_paid: 'PARTIALLY PAID', unpaid: 'UNPAID', paid_unverified: 'AWAITING VERIFICATION', no_assessment: 'TAX NOT ASSIGNED' }
+  // Red unpaid, amber partial or awaiting verification, green fully paid, neutral not assigned.
+  const tone = status === 'paid_verified' ? TONES.GREEN : status === 'unpaid' ? TONES.RED : status === 'partially_paid' || status === 'paid_unverified' ? AMBER : TONES.GRAY
+  const category = VEHICLE_CATEGORY_LABELS[vehicle.category as keyof typeof VEHICLE_CATEGORY_LABELS] ?? vehicle.category
+  const who = [vehicle.owner?.name, category].filter(Boolean).join(' · ')
+  const lines = who ? [who] : []
+  const head = (status === 'paid_verified' ? '✓ ' : '') + (label[status] ?? 'TAX NOT ASSIGNED') + (vehicle.review ? ' · NEEDS REVIEW' : '')
+  if (sum && status !== 'no_assessment') {
+    lines.push(head)
+    lines.push(`ASSESSED ${money(sum.totalAssessed)} · PAID ${money(sum.totalVerified)} · DUE ${money(sum.outstandingBalance)}`)
+  } else lines.push(head)
+  return { lines, tone, check: status === 'paid_verified' }
+}
+
+function describe(vehicle: LookupVehicle | null) {
+  const l = describeLines(vehicle)
+  return { text: l.lines.join(' · '), tone: l.tone }
+}
+
+/** Keep the registry data and the review flag from one detection. */
+function toLookup(det: { vehicle?: LookupVehicle | null; taxStatus?: TaxStatus | null; manualReview?: boolean }): LookupVehicle | null {
+  if (det.vehicle) return { ...det.vehicle, taxStatus: det.taxStatus ?? det.vehicle.taxStatus, review: det.manualReview }
+  return det.manualReview ? { review: true } : null
 }
 
 function toBlob(canvas: HTMLCanvasElement, quality: number) {
@@ -127,21 +171,38 @@ function drawTrack(ctx: CanvasRenderingContext2D, track: Track, rect: Box, now: 
   ctx.globalAlpha = 1
   if (!track.plate) return
 
-  const detail = track.locked ? describe(track.vehicle).text : 'Checking…'
+  const label = describeLines(track.vehicle)
+  let lines = label.lines
+  let labelTone = tone
+  if (!track.locked) {
+    // Not confirmed yet: say so briefly, then ask for review rather than showing 'Checking…' forever.
+    lines = now - track.bornAt > CHECKING_GIVE_UP_MS ? ['NEEDS REVIEW · UNCONFIRMED READING'] : ['Checking…']
+    labelTone = now - track.bornAt > CHECKING_GIVE_UP_MS ? AMBER : TONES.unknown
+  }
+  if (track.serviceFailures >= 2) {
+    lines = ['SERVICE UNAVAILABLE · reading not refreshed']
+    labelTone = AMBER
+  }
+  const rowH = 14
+  const boxH = 28 + lines.length * rowH
   ctx.font = '700 18px ui-monospace, monospace'
   const plateWidth = ctx.measureText(track.plate).width
   ctx.font = '600 11px system-ui, sans-serif'
-  const width = Math.max(plateWidth, ctx.measureText(detail).width) + 20
+  const width = Math.min(ctx.canvas.clientWidth - 8, Math.max(plateWidth, ...lines.map((l) => ctx.measureText(l).width)) + 28)
   const left = Math.max(4, Math.min(ctx.canvas.clientWidth - width - 4, x + w / 2 - width / 2))
-  const top = y - 50 > 4 ? y - 50 : y + h + 8
-  ctx.fillStyle = 'rgba(2,6,23,0.82)'
-  ctx.fillRect(left, top, width, 42)
-  ctx.fillStyle = tone
-  ctx.fillRect(left, top, 3, 42)
-  ctx.fillText(detail, left + 10, top + 34)
+  const top = y - boxH - 8 > 4 ? y - boxH - 8 : y + h + 8
+  ctx.fillStyle = 'rgba(2,6,23,0.86)'
+  ctx.fillRect(left, top, width, boxH)
+  ctx.fillStyle = labelTone
+  ctx.fillRect(left, top, 3, boxH)
   ctx.fillStyle = '#fff'
   ctx.font = '700 18px ui-monospace, monospace'
   ctx.fillText(track.plate, left + 10, top + 20)
+  ctx.font = '600 11px system-ui, sans-serif'
+  lines.forEach((line, n) => {
+    ctx.fillStyle = n === lines.length - 1 || lines.length === 1 ? labelTone : 'rgba(255,255,255,0.8)'
+    ctx.fillText(line, left + 10, top + 20 + (n + 1) * rowH)
+  })
 }
 
 export default function LiveCameraPage() {
@@ -158,6 +219,8 @@ export default function LiveCameraPage() {
   const [scanning, setScanning] = useState(true)
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
   const [last, setLast] = useState<LastRead | null>(null)
+  /** The text last shown for each plate, so a payment change refreshes the bottom bar too. */
+  const lastTextRef = useRef(new Map<string, string>())
   const [stats, setStats] = useState({ cameraFps: 0, fps: 0, trackMs: 0, readMs: 0, size: '' })
   // A token refresh gives a new `api`; the camera loop must not restart because of it
   const apiRef = useRef(api)
@@ -238,6 +301,7 @@ export default function LiveCameraPage() {
     let wantFull = false
     let seeding: ((seeds: Extract<WorkerResponse, { type: 'seed' }>['seeds']) => void) | null = null
     let lastUsefulAt = performance.now()
+    let lastFullAt = performance.now()
     let updatedAt = performance.now()
     let interval = 33
     let trackMs = 0
@@ -277,6 +341,8 @@ export default function LiveCameraPage() {
       failedReads: 0,
       nextReadAt: now,
       bornAt: now,
+      serviceFailures: 0,
+      okAt: now,
     })
 
     /** Two matching reads (or a registered plate read once with near certainty) lock a track. */
@@ -288,8 +354,12 @@ export default function LiveCameraPage() {
       track.plate = best
       track.vehicle = info.vehicle
       track.failedReads = 0
+      track.serviceFailures = 0
+      track.okAt = performance.now()
       const wasLocked = track.locked
-      track.locked = info.count >= 2 || Boolean(info.vehicle && info.conf >= 0.97)
+      // A reading that exactly matches a registry record is shown straight away as a preliminary candidate;
+      // otherwise two identical reads or one very confident read are needed.
+      track.locked = info.count >= 2 || Boolean(info.vehicle && (info.vehicle.category || info.vehicle.taxSummary)) || info.conf >= 0.97
       return track.locked && !wasLocked
     }
 
@@ -311,12 +381,16 @@ export default function LiveCameraPage() {
         crop.getContext('2d')?.drawImage(video, sx, sy, sw, sh, 0, 0, crop.width, crop.height)
         const result = await send(await toBlob(crop, 0.85), 'crop')
         readMs = Math.round(performance.now() - started)
+        // The track may have been dropped while this request was in flight; never apply an answer to a different plate.
+        if (stopped || !tracksRef.current.includes(track)) return
         const det = result.detections?.[0]
         if (det?.plate) {
           lastUsefulAt = performance.now()
-          const justLocked = addRead(track, det.plate, det.ocrConfidence ?? 0, det.vehicle ? { ...det.vehicle, taxStatus: det.taxStatus ?? det.vehicle.taxStatus } : null)
-          if (justLocked) {
-            const { text, tone } = describe(track.vehicle)
+          const justLocked = addRead(track, det.plate, det.ocrConfidence ?? 0, toLookup(det))
+          const { text, tone } = describe(track.vehicle)
+          const changed = track.locked && lastTextRef.current.get(track.plate!) !== text
+          if (track.locked) lastTextRef.current.set(track.plate!, text)
+          if (justLocked || changed) {
             setLast({ plate: track.plate!, detail: text, tone, crop: crop.toDataURL('image/jpeg', 0.8), ms: Math.round(performance.now() - track.bornAt) })
           }
           track.nextReadAt = performance.now() + (track.locked ? REVERIFY_MS : 0)
@@ -326,6 +400,7 @@ export default function LiveCameraPage() {
         }
       } catch (err) {
         track.nextReadAt = performance.now() + 2000
+        track.serviceFailures += 1
         fail(err)
       } finally {
         inFlight = false
@@ -351,14 +426,24 @@ export default function LiveCameraPage() {
           seeds.forEach((seed, i) => {
             const det = dets[i]
             if (seed.texture < MIN_TEXTURE || seed.diff > MAX_DIFF) return
-            if (tracksRef.current.some((t) => iou(t.box, seed.box) > 0.2)) return
+            const existing = tracksRef.current.find((t) => iou(t.box, seed.box) > 0.2)
+            if (existing) {
+              // Re-anchor a drifting box on the detector's position and refresh its registry data.
+              existing.box = seed.box
+              existing.shown = seed.box
+              existing.template = seed.template
+              existing.misses = 0
+              if (det.plate) addRead(existing, det.plate, det.ocrConfidence ?? 0, toLookup(det))
+              return
+            }
             const track = newTrack(seed.box, seed.template, performance.now())
-            addRead(track, det.plate!, det.ocrConfidence ?? 0, det.vehicle ?? null)
+            addRead(track, det.plate!, det.ocrConfidence ?? 0, toLookup(det))
             tracksRef.current.push(track)
           })
         }
         post({ type: 'seed', boxes })
       } catch (err) {
+        tracksRef.current.forEach((t) => { t.serviceFailures += 1 })
         fail(err)
       } finally {
         inFlight = false
@@ -414,10 +499,11 @@ export default function LiveCameraPage() {
       const next = tracksRef.current
         .filter((t) => t.misses === 0 && t.nextReadAt <= now && (t.age >= 2 || t.plate))
         .sort((a, b) => Number(a.locked) - Number(b.locked) || a.failedReads - b.failedReads || b.box.w - a.box.w)[0]
-      wantFull = now - lastUsefulAt > FULL_SCAN_AFTER_MS
+      wantFull = now - lastUsefulAt > FULL_SCAN_AFTER_MS || (tracksRef.current.length > 0 && now - lastFullAt > REANCHOR_MS)
       if (wantFull) {
         wantFull = false
         lastUsefulAt = now
+        lastFullAt = now
         void fullScan()
       } else if (next) void readTrack(next)
     }
@@ -601,7 +687,7 @@ export default function LiveCameraPage() {
       ) : null}
 
       <div className="absolute bottom-4 left-3 right-3 z-30 flex flex-col items-start gap-2">
-        {last ? (
+        {last && !serviceError ? (
           <div className="flex items-center gap-3 overflow-hidden rounded-xl bg-black/70 p-2 pr-4 backdrop-blur" style={{ boxShadow: `inset 3px 0 0 ${last.tone}` }}>
             {last.crop ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -616,7 +702,7 @@ export default function LiveCameraPage() {
           </div>
         ) : null}
         <p className="px-1 text-[10px] text-white/50">
-          Green = tax paid · Red = tax due · Detections do not establish a violation{stats.size ? ` · camera ${stats.size}` : ''}
+          Preliminary AI reading, fictional demo registry · Green = paid · Red = unpaid or part-paid · Detections do not establish a violation{stats.size ? ` · camera ${stats.size}` : ''}
         </p>
       </div>
     </div>

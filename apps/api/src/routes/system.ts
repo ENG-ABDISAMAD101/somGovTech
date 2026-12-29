@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { ROLE_PERMISSIONS, homeForRole, settingsPatchSchema, userCreateSchema, userPatchSchema } from '@somgov/shared'
 import { audit } from '../audit'
+import { resolveDemoSample } from '../cv-contract'
 import { requirePermission } from '../guard'
 import { HttpError, parse, pub, repoRoot } from '../http'
 import { ingestDetection } from '../mobility'
@@ -215,33 +216,24 @@ export async function registerSystem(app: FastifyInstance) {
     const steps: Array<{ id: number; title: string; detail: string; data?: unknown }> = []
     const camera = await app.db.collection('cameras').findOne({ _id: 'cam-km4' })
     steps.push({ id: 1, title: 'Camera', detail: `${camera?.name} feed is ${camera?.feedType}.`, data: { feedType: camera?.feedType, source: camera?.source } })
-    let source: 'simulated' | 'recorded' | 'live' = 'simulated'
-    let ocrConfidence = 0.96
-    let plateRaw = 'MGD-4821'
-    let cvNote = 'CV service was not reachable. Ingest still ran and is labeled simulated.'
+    // Real CV reading when available; otherwise a backend fixture that is labelled simulated everywhere.
+    let cvResult: { ok: boolean; status: number; json: unknown } | null = null
     try {
       const response = await fetch(`${process.env.CV_SERVICE_URL || 'http://localhost:8000'}/detect/sample`, { signal: AbortSignal.timeout(2000) })
-      if (response.ok) {
-        const json = (await response.json()) as { plate?: string; ocrConfidence?: number; source?: 'simulated' | 'recorded' | 'live'; note?: string }
-        if (json.plate) {
-          plateRaw = json.plate
-          ocrConfidence = json.ocrConfidence ?? ocrConfidence
-          source = json.source ?? 'recorded'
-          cvNote = json.note ?? 'CV service read the sample frame.'
-        }
-      }
+      cvResult = { ok: response.ok, status: response.status, json: response.ok ? await response.json().catch(() => null) : null }
     } catch {
-      // The ingest below stays explicit about the simulated source.
+      cvResult = null
     }
+    const sample = resolveDemoSample(cvResult)
     const detection = await ingestDetection(app, {
       cameraId: 'cam-km4',
-      plateRaw,
+      plateRaw: sample.plateRaw,
       vehicleClass: 'car',
-      detectionConfidence: 0.94,
-      ocrConfidence,
-      source,
+      detectionConfidence: sample.detectionConfidence,
+      ocrConfidence: sample.ocrConfidence,
+      source: sample.source,
     }, { id: req.authUser!.id, role: req.authUser!.role }, req.ip)
-    steps.push({ id: 2, title: 'Plate read', detail: cvNote, data: { plate: detection.plate, ocrConfidence, source } })
+    steps.push({ id: 2, title: 'Plate read', detail: sample.note, data: { plate: detection.plate, ocrConfidence: sample.ocrConfidence, source: sample.source, simulatedFixture: sample.fixture } })
     const vehicle = detection.vehicleId ? await app.db.collection('vehicles').findOne({ _id: detection.vehicleId }) : null
     steps.push({ id: 3, title: 'Registry', detail: vehicle ? `Matched ${vehicle.plate.raw}.` : 'No registry record.', data: { found: Boolean(vehicle) } })
     steps.push({ id: 4, title: 'Tax and licence', detail: `Tax ${detection.taxStatus}. Licence ${detection.licenseStatus}. These stay separate.`, data: { taxStatus: detection.taxStatus, licenseStatus: detection.licenseStatus } })

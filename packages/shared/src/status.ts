@@ -35,6 +35,125 @@ export function deriveTaxStatus(rows: TaxRollup[]): TaxStatus {
   return 'GRAY'
 }
 
+// ---------------------------------------------------------------------------------------------
+// Payment and deadline summary (derived, additive). `deriveTaxStatus` above is unchanged.
+//
+// What these words mean (administrative records only, not legal conclusions):
+//  - payment status: how much of each assessment has been paid / verified.
+//  - overdue: an assessment still has an outstanding balance and its `dueAt` is strictly before `now`.
+//    A due date exactly equal to `now` is NOT overdue.
+// Nothing here says a vehicle's tax or registration is legally valid, expired or enforceable, and no
+// tax rate or legal rule is encoded. Licence expiry is separate (deriveLicenseStatus).
+// ---------------------------------------------------------------------------------------------
+
+export type AssessmentPaymentStatus = 'unpaid' | 'partially_paid' | 'paid_unverified' | 'paid_verified'
+export type PaymentStatus = AssessmentPaymentStatus | 'no_assessment'
+export type DueState = 'settled' | 'not_yet_due' | 'overdue' | 'due_date_unknown'
+
+export interface TaxAssessmentInput extends TaxRollup {
+  id?: string
+  dueAt?: string | null
+}
+
+export interface TaxAssessmentSummary {
+  id: string | null
+  amount: number
+  amountPaid: number
+  verifiedAmount: number
+  balance: number
+  pendingVerificationAmount: number
+  paymentStatus: AssessmentPaymentStatus
+  dueAt: string | null
+  dueState: DueState
+}
+
+export interface TaxSummary {
+  /** Same value as the legacy taxStatus (GREEN / RED / GRAY). */
+  taxStatus: TaxStatus
+  paymentStatus: PaymentStatus
+  missingAssessment: boolean
+  assessmentCount: number
+  totalAssessed: number
+  totalPaid: number
+  totalVerified: number
+  outstandingBalance: number
+  pendingVerificationAmount: number
+  pendingVerificationCount: number
+  overdueCount: number
+  overdueAmount: number
+  /** Earliest due date among assessments that still have a balance. */
+  nextDueAt: string | null
+  assessments: TaxAssessmentSummary[]
+  notice: string
+}
+
+const EPS = 0.001
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+export const TAX_SUMMARY_NOTICE =
+  'Administrative payment and due-date records only. Paid does not mean legally valid, unpaid does not mean expired, and this is not a violation or enforcement finding. Licence status is separate.'
+
+export function summarizeAssessment(row: TaxAssessmentInput, now: Date): TaxAssessmentSummary {
+  // Only verified payments reduce the outstanding balance. Recorded-but-unverified money is shown separately.
+  const verifiedPaid = Math.min(row.verifiedAmount, row.amountPaid)
+  const balance = Math.max(0, row.amount - verifiedPaid)
+  const recordedFull = row.amountPaid + EPS >= row.amount
+  const fullyVerified = verifiedPaid + EPS >= row.amount
+  const pending = Math.max(0, Math.min(row.amountPaid, row.amount) - Math.min(verifiedPaid, row.amount))
+  const settled = recordedFull
+  const paymentStatus: AssessmentPaymentStatus = fullyVerified
+    ? 'paid_verified'
+    : recordedFull || (verifiedPaid <= EPS && pending > EPS)
+      ? 'paid_unverified'
+      : verifiedPaid > EPS
+        ? 'partially_paid'
+        : 'unpaid'
+  const due = row.dueAt ? new Date(row.dueAt) : null
+  const dueValid = due !== null && !Number.isNaN(due.getTime())
+  const dueState: DueState = settled ? 'settled' : !dueValid ? 'due_date_unknown' : due!.getTime() < now.getTime() ? 'overdue' : 'not_yet_due'
+  return {
+    id: row.id ?? null,
+    amount: row.amount,
+    amountPaid: row.amountPaid,
+    verifiedAmount: verifiedPaid,
+    balance: round2(balance),
+    pendingVerificationAmount: round2(pending),
+    paymentStatus,
+    dueAt: dueValid ? due!.toISOString() : null,
+    dueState,
+  }
+}
+
+export function summarizeTax(rows: TaxAssessmentInput[], now: Date = new Date()): TaxSummary {
+  const items = rows.map((row) => summarizeAssessment(row, now))
+  const sum = (f: (i: TaxAssessmentSummary) => number) => round2(items.reduce((s, i) => s + f(i), 0))
+  const open = items.filter((i) => i.paymentStatus === 'unpaid' || i.paymentStatus === 'partially_paid')
+  const overdue = items.filter((i) => i.dueState === 'overdue')
+  const dueDates = open.map((i) => i.dueAt).filter((d): d is string => Boolean(d)).sort()
+  const paymentStatus: PaymentStatus = !items.length
+    ? 'no_assessment'
+    : open.length
+      ? sum((i) => i.amountPaid) <= EPS ? 'unpaid' : 'partially_paid'
+      : items.every((i) => i.paymentStatus === 'paid_verified') ? 'paid_verified' : 'paid_unverified'
+  return {
+    taxStatus: deriveTaxStatus(rows),
+    paymentStatus,
+    missingAssessment: !items.length,
+    assessmentCount: items.length,
+    totalAssessed: sum((i) => i.amount),
+    totalPaid: sum((i) => i.amountPaid),
+    totalVerified: sum((i) => i.verifiedAmount),
+    outstandingBalance: sum((i) => i.balance),
+    pendingVerificationAmount: sum((i) => i.pendingVerificationAmount),
+    pendingVerificationCount: items.filter((i) => i.pendingVerificationAmount > EPS).length,
+    overdueCount: overdue.length,
+    overdueAmount: round2(overdue.reduce((s, i) => s + i.balance, 0)),
+    nextDueAt: dueDates[0] ?? null,
+    assessments: items,
+    notice: TAX_SUMMARY_NOTICE,
+  }
+}
+
 export function deriveLicenseStatus(license: LicenseInput | null | undefined, now: Date): LicenseStatus {
   if (!license?.expiresAt) return 'unknown'
   if (license.status === 'suspended') return 'expired'

@@ -14,6 +14,7 @@ import { HttpError } from './http'
 import { ensureIndexes, seed } from './seed'
 import { assertDemoModeSafe, demoRoot, isDemoMode, removeTestRoot, testDbName, testRoot } from './test-env'
 import { syncAdminAccount } from './admin-account'
+import { isRemoteTarget, parseMongoTarget, sanitizeTarget } from './cloud-guard'
 import { createStorage, type ObjectStorage } from './storage'
 import { registerAuth, registerRefresh } from './routes/auth'
 import { registerMobility } from './routes/mobility'
@@ -46,7 +47,10 @@ async function connectMongo(): Promise<{ db: Db; mode: 'server' | 'ephemeral'; c
       }
     }
     // Never swap in an empty local database behind the operator's back: records would seem to vanish.
-    if (process.env.NODE_ENV === 'production' || process.env.ALLOW_EPHEMERAL_MONGO !== '1') throw failure
+    // A remote (cloud) database never falls back to a local one, whatever ALLOW_EPHEMERAL_MONGO says.
+    if (process.env.NODE_ENV === 'production' || process.env.ALLOW_EPHEMERAL_MONGO !== '1' || isRemoteTarget(process.env.MONGO_URL)) {
+      throw new Error(`Cannot reach MongoDB at ${sanitizeTarget(parseMongoTarget(process.env.MONGO_URL))}. Not falling back to a local database.`, { cause: failure })
+    }
   }
   if (process.env.NODE_ENV === 'production') throw new Error('MONGO_URL is required in production')
   const { MongoMemoryServer } = await import('mongodb-memory-server')
@@ -126,7 +130,9 @@ export async function buildApp() {
     return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Something went wrong' } })
   })
 
-  await ensureIndexes(mongo.db)
+  // Destructive maintenance (dropping conflicting indexes, deleting simulated seeds) is for disposable local databases only.
+  const { conflicts } = await ensureIndexes(mongo.db, { destructive: process.env.NODE_ENV === 'test' || isDemoMode() || mongo.mode === 'ephemeral' })
+  for (const note of conflicts) console.warn(`Index conflict left unchanged: ${note}`)
   // Fictional demo data is for tests and the explicit SOMGOV_DEMO mode only. A real database gets the .env administrator, nothing invented.
   if (process.env.NODE_ENV === 'test' || isDemoMode()) {
     if ((await mongo.db.collection('users').countDocuments()) === 0) await seed(mongo.db, { geoFile: TEST_GEO_FILE })

@@ -9,6 +9,9 @@ export const DEMO_PASSWORD = 'Mogadishu#Demo1'
 
 const now = () => new Date().toISOString()
 
+/** Set by ensureIndexes for the duration of one call. Shared databases never get indexes dropped. */
+let indexPolicy: { dropConflicting: boolean; conflicts: string[] } = { dropConflicting: false, conflicts: [] }
+
 async function ensureIndex(
   db: Db,
   collection: string,
@@ -20,6 +23,11 @@ async function ensureIndex(
   } catch (error: any) {
     // IndexOptionsConflict / IndexKeySpecsConflict — drop and recreate with desired options
     if (error?.code === 85 || error?.code === 86) {
+      if (!indexPolicy.dropConflicting) {
+        // Shared database: report, never drop an existing index automatically.
+        indexPolicy.conflicts.push(`${collection} ${JSON.stringify(keys)} conflicts with an existing index`)
+        return
+      }
       const name = error?.errmsg?.match(/name:\s*"([^"]+)"/)?.[1]
         || Object.entries(keys).map(([k, v]) => `${k}_${v}`).join('_')
       try {
@@ -34,7 +42,14 @@ async function ensureIndex(
   }
 }
 
-export async function ensureIndexes(db: Db) {
+/**
+ * `destructive: true` is only for disposable local databases (tests, local demo, local dev seed): it may drop a
+ * conflicting index, delete simulated detection seeds and close abandoned uploads. On any shared database it must be
+ * false (the default): nothing is deleted or rewritten, and index conflicts are returned for a person to resolve.
+ */
+export async function ensureIndexes(db: Db, options: { destructive?: boolean } = {}): Promise<{ conflicts: string[] }> {
+  const destructive = options.destructive === true
+  indexPolicy = { dropConflicting: destructive, conflicts: [] }
   await ensureIndex(db, 'users', { email: 1 }, { unique: true })
   await ensureIndex(db, 'vehicles', { 'plate.normalized': 1 }, { unique: true })
   await ensureIndex(db, 'cameras', { location: '2dsphere' })
@@ -54,6 +69,9 @@ export async function ensureIndexes(db: Db) {
   await ensureIndex(db, 'vehicles', { source: 1, simulationEnvironment: 1 })
   await ensureIndex(db, 'vehicles', { simulationEnvironment: 1, 'plate.normalized': 1 })
 
+  const conflicts = indexPolicy.conflicts
+  if (!destructive) return { conflicts }
+
   // Drop simulated detection seeds — they duplicate Camera Vision MP4 analysis
   await db.collection('cameraDetections').deleteMany({ source: 'simulated' })
   await db.collection('plateDetections').deleteMany({ source: 'simulated' })
@@ -71,16 +89,17 @@ export async function ensureIndexes(db: Db) {
       },
     },
   )
+  return { conflicts }
 }
 
 function point(coordinates: number[]) {
   return { type: 'Point', coordinates }
 }
 
-export async function seed(db: Db, options: { geoFile?: string } = {}) {
+export async function seed(db: Db, options: { geoFile?: string; password?: string } = {}) {
   const stamped = now()
   const geo = JSON.parse(await readFile(options.geoFile ?? path.join(repoRoot(), 'data', 'geo', 'mogadishu.json'), 'utf8'))
-  const passwordHash = await hashPassword(DEMO_PASSWORD)
+  const passwordHash = await hashPassword(options.password ?? DEMO_PASSWORD)
 
   const users = [
     { _id: 'user-super', name: 'Hodan Warsame', email: 'super@somgov.so', role: 'SUPER_ADMIN', districts: [], checkpointIds: [], ministryIds: [] },

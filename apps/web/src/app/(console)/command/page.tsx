@@ -157,12 +157,12 @@ export default function CommandPage() {
       hint: 'Live camera detections',
     },
     {
-      label: 'Cameras online',
+      label: 'Cameras configured online',
       value: data.camerasOnline ?? 0,
       icon: Cctv,
       tone: 'green' as const,
       href: '/cameras',
-      hint: data.camerasOffline ? `${data.camerasOffline} offline` : 'All linked',
+      hint: data.camerasOffline ? `${data.camerasOffline} configured offline` : 'All linked',
     },
     {
       label: 'Open incidents',

@@ -6,6 +6,8 @@ out
 coverage
 .env
 .env.local
+.env.*
+!.env.example
 apps/web/.env.local
 *.log
 .DS_Store
@@ -27,3 +29,8 @@ data/samples/generated
 # Python virtualenvs (local only)
 **/.venv/
 **/.venv310/
+# Synthetic plate datasets (generated, never committed)
+data/synthetic/
+# Trained model weights stay out of Git by accident (see models/plate/MANIFEST.json)
+models/plate/*.onnx
+models/plate/*.pt

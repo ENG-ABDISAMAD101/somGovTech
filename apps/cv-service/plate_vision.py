@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,8 @@ class PlateRead:
     source: str
     note: str
     debug: dict[str, Any]
+    # Real detector confidence when the learned plate detector found the plate; None when not measured.
+    detection_confidence: float | None = None
 
 
 @dataclass
@@ -51,6 +53,17 @@ class PlateDetection:
     bbox: dict[str, float]  # x, y, w, h in [0,1]
     source: str = "live"
     note: str = ""
+    # Which detector located the plate, and its real confidence (None = not measured, e.g. heuristic).
+    detector: str = "heuristic"
+    detection_confidence: float | None = None
+    # Learned path only: exactly what OCR returned, kept apart from the normalised candidate.
+    raw_text: str | None = None
+    raw_lines: list[dict[str, Any]] | None = None
+    format_status: str | None = None
+    normalized_full: str | None = None      # whole OCR reading, normalized (plate is the parsed candidate)
+    header_text: str | None = None          # text separated as a header by layout, verbatim
+    parse_status: str | None = None         # see plate_ocr.parse_layout
+    review_reasons: list[str] = field(default_factory=list)
 
 
 def _clamp01(v: float) -> float:
@@ -682,14 +695,135 @@ def read_plate_crop(image: Any) -> tuple[list[PlateDetection], dict[str, Any]]:
     return [PlateDetection(plate=plate, ocr_confidence=conf, bbox={"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}, note="crop")], debug
 
 
+def _learned_plate_pass(image: Any) -> tuple[list[PlateDetection], dict[str, Any]]:
+    """Learned (ONNX YOLO11n) plate localisation, then recognition-only OCR on each crop.
+
+    Status values (never a fabricated plate, never a simulated success, never "unregistered"):
+      plate_read         >= 1 plate located and read with OCR confidence >= the review threshold
+      low_confidence_ocr plate(s) located and text read, but every reading is below the review threshold
+      ocr_failed         plate(s) located, OCR ran and returned no text
+      ocr_unavailable    plate(s) located, but the OCR engine is not installed / could not run
+      no_plate           inference ran and found no plate. This is NOT evidence of an unregistered vehicle
+      model_unavailable  model file / onnxruntime missing or unloadable
+      inference_error    the model loaded but running/decoding failed
+      invalid_input      the image was not a usable uint8 image
+    Raw OCR text is kept as read; the normalised candidate is separate and is not forced into any format.
+    """
+    import plate_detector as pdet
+
+    det = pdet.get_detector()
+    info: dict[str, Any] = {
+        "engine": "onnx-yolo11n-plate", "conf": det.conf, "iou": det.iou, "thresholdsValidated": False,
+        "status": "", "boxes": [], "ocr": "not_run", "used": "learned-onnx",
+    }
+    fh, fw = image.shape[:2] if getattr(image, "ndim", 0) >= 2 else (0, 0)
+    try:
+        boxes = det.detect(image)
+    except pdet.PlateModelUnavailable as exc:
+        info.update(status="model_unavailable", error=str(exc)[:200]); return [], info
+    except pdet.PlateInferenceError as exc:
+        info.update(status="inference_error", error=str(exc)[:200]); return [], info
+    except ValueError as exc:
+        info.update(status="invalid_input", error=str(exc)[:200]); return [], info
+    info["inferenceMs"] = round(det.last_ms, 1) if det.last_ms is not None else None
+    if not boxes:
+        info["status"] = "no_plate"
+        return [], info
+
+    import plate_ocr
+
+    detections: list[PlateDetection] = []
+    states: list[str] = []
+    pdet_review = plate_ocr.review_detection_confidence()
+    for box in boxes:
+        crop = pdet.crop_plate(image, box)
+        entry: dict[str, Any] = {"bbox": box.to_norm(fw, fh), "detectionConfidence": round(box.confidence, 4),
+                                 "rawText": None, "rawLines": [], "normalized": "", "ocrConfidence": None,
+                                 "ocrStatus": "no_crop", "formatStatus": "none", "reviewReasons": []}
+        res = plate_ocr.read_plate_crop(crop) if crop is not None else plate_ocr.PlateOcr(status="error", error="empty crop")
+        states.append(res.status)
+        entry.update(ocrStatus=res.status, rawText=res.raw_text, rawLines=res.lines, normalized=res.normalized,
+                     candidate=res.candidate, headerText=res.header_text, parseStatus=res.parse_status,
+                     ocrConfidence=res.confidence, formatStatus=res.format_status, reviewReasons=list(res.review_reasons),
+                     ocrVariant=res.variant)
+        if res.error:
+            entry["ocrError"] = res.error
+        if res.status == "text_read":
+            reasons = list(res.review_reasons)
+            if box.confidence < pdet_review:
+                reasons.append("low_detection_confidence")
+            entry["reviewReasons"] = reasons
+            detections.append(PlateDetection(
+                plate=res.candidate or res.normalized, ocr_confidence=float(res.confidence), bbox=box.to_norm(fw, fh), note="learned-det",
+                normalized_full=res.normalized, header_text=res.header_text, parse_status=res.parse_status,
+                detector="learned-onnx", detection_confidence=box.confidence, raw_text=res.raw_text,
+                raw_lines=res.lines, format_status=res.format_status, review_reasons=reasons))
+        info["boxes"].append(entry)
+    if detections:
+        threshold = plate_ocr.review_confidence()
+        info["status"] = "plate_read" if any(d.ocr_confidence >= threshold for d in detections) else "low_confidence_ocr"
+        info["ocr"] = "ok"
+    elif states and all(st == "unavailable" for st in states):
+        info["status"], info["ocr"] = "ocr_unavailable", "unavailable"
+    else:
+        info["status"], info["ocr"] = "ocr_failed", ("error" if "error" in states else "no_text")
+    return detections, info
+
+
+def summarize_result(detections: list[PlateDetection], debug: dict[str, Any]) -> dict[str, Any]:
+    """Flat, additive summary the HTTP servers attach to a response. Contains only values that were measured."""
+    pd_info = debug.get("plateDetector") or {}
+    status = pd_info.get("status")
+    top = detections[0] if detections else None
+    detector = debug.get("detector") or "heuristic"
+    reasons = list(top.review_reasons) if top else []
+    if status in (None, "disabled"):
+        status = "plate_read_heuristic" if top else "no_plate_heuristic"
+    if detector == "heuristic" and top and "heuristic_detector" not in reasons:
+        reasons.append("heuristic_detector")
+    needs_review = bool(reasons) or status in {"low_confidence_ocr", "ocr_failed", "ocr_unavailable"}
+    return {
+        "detectionStatus": status,
+        "detector": detector,
+        "rawText": top.raw_text if top else None,
+        "normalizedPlate": top.plate if top else "",
+        "ocrConfidence": top.ocr_confidence if top else 0.0,
+        "detectionConfidence": top.detection_confidence if top else None,
+        "manualReview": needs_review,
+        "reviewReasons": reasons,
+        "systemError": status in {"model_unavailable", "inference_error", "invalid_input"},
+        "plateBoxes": pd_info.get("boxes", []),
+        "establishesViolation": False,
+    }
+
+
 def read_plates_multi(image: Any, fast: bool = True) -> tuple[list[PlateDetection], dict[str, Any]]:
     """Detect + OCR multiple plates in one frame for live multi-car HUD."""
     import cv2
+    import plate_detector as pdet
 
     fh, fw = image.shape[:2]
     debug: dict[str, Any] = {"opencv": True, "mode": "multi-fast" if fast else "multi-full", "engine": "rapidocr"}
     detections: list[PlateDetection] = []
     raw_bits: list[str] = []
+
+    # Learned detector first. Heuristic output is always labelled and never replaces a learned failure silently.
+    mode = pdet.detector_mode()
+    if mode == "heuristic":
+        debug["plateDetector"] = {"status": "disabled", "used": "heuristic"}
+    else:
+        learned, info = _learned_plate_pass(image)
+        debug["plateDetector"] = info
+        if info["status"] == "model_unavailable" and mode == "auto":
+            info["used"] = "heuristic"
+            info["note"] = "Learned plate model unavailable; the legacy OpenCV heuristic is being used instead."
+        elif learned or not (info["status"] in {"no_plate", "ocr_failed"} and pdet.heuristic_fallback_enabled()):
+            merged = _merge_detections(learned)
+            debug.update(detector="learned-onnx", count=len(merged), engine="onnx+rapidocr")
+            return merged, debug
+        else:
+            info["used"] = "learned-onnx+heuristic-fallback"
+    debug["detector"] = "heuristic"
 
     # Aggressive downscale for live multi-car CPU latency
     work, scale = _scale_long_edge(image, 512 if fast else 800)
@@ -804,14 +938,15 @@ def read_plate_from_path(path: Path, fast: bool = True) -> PlateRead:
         return PlateRead(
             plate="",
             ocr_confidence=0.0,
-            source="simulated",
+            source="live",
             note="OpenCV not installed. pip install opencv-python-headless rapidocr-onnxruntime",
             debug={"opencv": False},
         )
 
     image = _load_image(path)
     if image is None:
-        return PlateRead("", 0.0, "live", "Could not decode frame snapshot", {"opencv": True})
+        bad = {"opencv": True, "plateDetector": {"status": "invalid_input", "boxes": []}}
+        return PlateRead("", 0.0, "live", "Could not decode frame snapshot", {**bad, "summary": summarize_result([], bad)})
 
     # Face / blank guide → never invent plates like T1AE57A from skin texture
     # (skip whole-frame reject for multi path — skin in corner shouldn't kill cars)
@@ -829,13 +964,17 @@ def read_plate_from_path(path: Path, fast: bool = True) -> PlateRead:
         )
 
     detections, debug = read_plates_multi(image, fast=fast)
+    pd_info = debug.get("plateDetector") or {}
     if not detections:
+        status = pd_info.get("status") or "n/a"
         return PlateRead(
             plate="",
             ocr_confidence=0.0,
             source="live",
-            note=f"No plate with letters+numbers yet. CV saw: {str(debug.get('raw') or 'empty')[:100]}",
-            debug=debug,
+            note=(f"No plate read (detector={debug.get('detector')}, plateDetector status={status}). "
+                  "An empty result is not evidence that the vehicle is unregistered. "
+                  f"CV saw: {str(debug.get('raw') or 'empty')[:100]}"),
+            debug={**debug, "summary": summarize_result([], debug)},
         )
 
     best = detections[0]
@@ -843,8 +982,14 @@ def read_plate_from_path(path: Path, fast: bool = True) -> PlateRead:
         plate=best.plate,
         ocr_confidence=best.ocr_confidence,
         source="live",
-        note=f"CV multi-plate OCR ({debug.get('engine')}/{debug.get('mode')}) — {len(detections)} lock(s).",
-        debug={**debug, "detections": [{"plate": d.plate, "ocrConfidence": d.ocr_confidence, "bbox": d.bbox} for d in detections]},
+        note=f"CV multi-plate OCR ({debug.get('detector')}/{debug.get('engine')}) — {len(detections)} lock(s).",
+        debug={**debug, "detections": [{"plate": d.plate, "ocrConfidence": d.ocr_confidence, "bbox": d.bbox,
+                                          "detector": d.detector, "detectionConfidence": d.detection_confidence,
+                                          "rawText": d.raw_text, "formatStatus": d.format_status,
+                                          "normalizedFull": d.normalized_full, "headerText": d.header_text, "parseStatus": d.parse_status,
+                                          "reviewReasons": d.review_reasons} for d in detections],
+               "summary": summarize_result(detections, debug)},
+        detection_confidence=best.detection_confidence,
     )
 
 
@@ -857,5 +1002,6 @@ def read_plates_from_path(path: Path, fast: bool = True, crop: bool = False) -> 
 
     image = _load_image(path)
     if image is None:
-        return [], {"opencv": True, "note": "Could not decode frame"}
+        undecodable = {"opencv": True, "note": "Could not decode frame", "plateDetector": {"status": "invalid_input", "boxes": [], "error": "image could not be decoded"}}
+        return [], undecodable
     return read_plate_crop(image) if crop else read_plates_multi(image, fast=fast)

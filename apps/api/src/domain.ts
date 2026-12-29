@@ -4,6 +4,7 @@ import {
   deriveTaxStatus,
   hasPermission,
   normalizePlate,
+  summarizeTax,
   type AuthUser,
   type LicenseStatus,
   type TaxStatus,
@@ -110,12 +111,15 @@ export async function presentVehiclesLive(
           .filter((payment) => payment.verified)
           .reduce((sum, payment) => sum + Number(payment.amount), 0)
         return {
+          id: String(assessment._id),
+          dueAt: assessment.dueAt as string | undefined,
           amount: Number(assessment.amount),
           amountPaid,
           verifiedAmount,
         }
       })
       const taxStatus: TaxStatus = deriveTaxStatus(rows)
+      const taxSummary = summarizeTax(rows)
       const owner = vehicle.ownerId ? ownersById.get(String(vehicle.ownerId)) : null
       const key = normalizePlate(String(vehicle.plate?.normalized || vehicle.plate?.raw || ''))
       const body: Record<string, unknown> = {
@@ -126,6 +130,7 @@ export async function presentVehiclesLive(
         district: vehicle.district,
         status: vehicle.status,
         taxStatus,
+        taxSummary,
         hasImage: Boolean(vehicle.imageKey),
       }
       if (hasPermission(user.role, 'owner:read') && owner) {
@@ -171,6 +176,9 @@ export async function presentVehicle(db: Db, vehicle: Record<string, any>, user:
     source: vehicle.source,
     color: vehicle.color ?? null,
     taxStatus: tax.taxStatus,
+    taxSummary: summarizeTax(
+      tax.rows.map((row) => ({ id: String(row.assessment._id), dueAt: row.assessment.dueAt as string | undefined, amount: Number(row.assessment.amount), amountPaid: row.amountPaid, verifiedAmount: row.verifiedAmount })),
+    ),
     licenseStatus: license.licenseStatus,
     hasImage: Boolean(vehicle.imageKey),
     createdAt: vehicle.createdAt,

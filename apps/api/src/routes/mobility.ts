@@ -21,11 +21,11 @@ import {
   sessionSchema,
 } from '@somgov/shared'
 import { audit } from '../audit'
+import { assertIngestSourceAllowed, evaluateCvFrame, registryContext } from '../cv-contract'
 import { presentVehiclesLive } from '../domain'
 import { assertScope, requirePermission, requireUser } from '../guard'
 import { HttpError, parse, pub, repoRoot } from '../http'
 import { findRoute, forecastSegment, ingestDetection } from '../mobility'
-import { taxAlertOnCooldown } from '../tax-alerts'
 
 /** Newest-first ordering key for alert feed rows. */
 function alertTime(row: Record<string, unknown>) {
@@ -444,6 +444,8 @@ export async function registerMobility(app: FastifyInstance) {
       if (reply.sent || !req.authUser) return
     }
     const body = parse(detectionIngestSchema, req.body)
+    // The CV service never sends simulated detections into real ingestion. Demo users (demo:run) may, and they stay labelled.
+    assertIngestSourceAllowed(Boolean(allowed), body.source)
     const detection = await ingestDetection(
       app,
       body,
@@ -605,20 +607,7 @@ export async function registerMobility(app: FastifyInstance) {
     form.append('camera_id', 'live-cam')
     if (crop) form.append('mode', 'crop')
 
-    let cv: {
-      found?: boolean
-      plate?: string
-      ocrConfidence?: number
-      source?: string
-      note?: string
-      debug?: Record<string, unknown>
-      detections?: Array<{
-        plate?: string
-        ocrConfidence?: number
-        bbox?: { x?: number; y?: number; w?: number; h?: number }
-        note?: string
-      }>
-    }
+    let cvJson: unknown
     try {
       const response = await fetch(`${cvUrl}/detect/frame`, {
         method: 'POST',
@@ -638,7 +627,7 @@ export async function registerMobility(app: FastifyInstance) {
         }
         throw new HttpError(502, `CV service error ${response.status}${detail ? `: ${detail.slice(0, 160)}` : ''}`, 'CV_UPSTREAM')
       }
-      cv = (await response.json()) as typeof cv
+      cvJson = await response.json()
     } catch (error) {
       if (error instanceof HttpError) throw error
       const name = error instanceof Error ? error.name : ''
@@ -653,98 +642,35 @@ export async function registerMobility(app: FastifyInstance) {
       )
     }
 
-    const plate = String(cv.plate || '')
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
+    // Map the CV response (or an older one) into individual observations, look every plate up once, and verify each on its
+    // own. A registry outage is reported as such and is never read as "no match". Results are preliminary observations.
+    const evaluated = await evaluateCvFrame(cvJson, (plates) => presentVehiclesLive(app.db, plates, req.authUser!))
+    if (!evaluated.registryAvailable) req.log.warn('live plate registry lookup failed; reporting registry_unavailable (manual review)')
+    const { frame: cvFrame, items } = evaluated
 
-    const rawDetections = (cv.detections || [])
-      .map((row) => {
-        const p = String(row.plate || '')
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '')
-        if (!p) return null
-        const bbox = row.bbox || {}
-        return {
-          plate: p,
-          ocrConfidence: Number(row.ocrConfidence ?? 0),
-          bbox: {
-            x: Math.max(0, Math.min(1, Number(bbox.x ?? 0))),
-            y: Math.max(0, Math.min(1, Number(bbox.y ?? 0))),
-            w: Math.max(0, Math.min(1, Number(bbox.w ?? 0))),
-            h: Math.max(0, Math.min(1, Number(bbox.h ?? 0))),
-          },
-          note: row.note || '',
-        }
-      })
-      .filter((row): row is NonNullable<typeof row> => Boolean(row))
+    const detections = items.map(({ observation: o, vehicle, taxStatus, verification }) => ({
+      plate: o.plate,
+      rawText: o.rawText,
+      ocrConfidence: o.ocrConfidence ?? 0,
+      ocrConfidenceMeasured: o.ocrConfidence !== null,
+      detectionConfidence: o.detectionConfidence,
+      bbox: o.bbox ?? { x: 0, y: 0, w: 0, h: 0 },
+      note: o.note,
+      detector: o.detector,
+      manualReview: verification.outcome === 'manual_review',
+      reviewReasons: verification.reasons,
+      // Legacy meaning kept: an exact-text registry record exists. It is a candidate, never a verified identity.
+      found: Boolean(vehicle),
+      vehicle,
+      taxStatus,
+      verification,
+    }))
 
-    // One-shot: OCR plates + tax/registry together (never fail the OCR path on Atlas blips)
-    let registry = new Map<string, Record<string, unknown>>()
-    try {
-      registry = await presentVehiclesLive(
-        app.db,
-        rawDetections.map((d) => d.plate).concat(plate ? [plate] : []),
-        req.authUser!,
-      )
-    } catch (err) {
-      req.log.warn(
-        { err },
-        'live plate registry enrich failed — returning OCR locks without tax',
-      )
-    }
+    // Prefer a registered lock as the primary plate when available (legacy behaviour); every lock is still returned.
+    const primary = detections.find((d) => d.found) ?? detections[0] ?? null
 
-    const detections = rawDetections.map((row) => {
-      const key = row.plate.toUpperCase().replace(/[^A-Z0-9]/g, '')
-      const vehicle = registry.get(key) ?? null
-      return {
-        ...row,
-        found: Boolean(vehicle),
-        vehicle,
-        taxStatus: (vehicle?.taxStatus as 'GREEN' | 'RED' | 'GRAY' | undefined) ?? null,
-      }
-    })
-
-    // Prefer a registered lock as the primary plate when available
-    const primary =
-      detections.find((d) => d.found) ||
-      detections[0] ||
-      (plate
-        ? {
-            plate,
-            ocrConfidence: Number(cv.ocrConfidence ?? 0),
-            found: registry.has(plate),
-            vehicle: registry.get(plate) ?? null,
-            taxStatus: (registry.get(plate)?.taxStatus as 'GREEN' | 'RED' | 'GRAY' | undefined) ?? null,
-          }
-        : null)
-
-    // Live only: tax RED locks → ingest (in-app checkpoint reminder; no external message). Cooldown avoids frame spam.
-    const liveCameraId = process.env.LIVE_TAX_ALERT_CAMERA_ID || 'cam-airport'
-    const redPlates = new Set<string>()
-    for (const row of detections) {
-      if (row.taxStatus !== 'RED' || !row.found || !row.vehicle) continue
-      const key = row.plate.toUpperCase().replace(/[^A-Z0-9]/g, '')
-      if (!key || redPlates.has(key) || taxAlertOnCooldown(key)) continue
-      // Crop reads are quick and frequent; only a near-certain one may raise a checkpoint reminder
-      if (crop && row.ocrConfidence < 0.9) continue
-      redPlates.add(key)
-      const category = String((row.vehicle as { category?: string }).category || 'car')
-      void ingestDetection(
-        app,
-        {
-          cameraId: liveCameraId,
-          plateRaw: row.plate,
-          vehicleClass: category,
-          detectionConfidence: Math.max(0.7, Number(row.ocrConfidence || 0.8)),
-          ocrConfidence: Math.max(0.7, Number(row.ocrConfidence || 0.8)),
-          source: 'live',
-        },
-        { id: req.authUser!.id, role: req.authUser!.role },
-        req.ip,
-      ).catch((err) => {
-        req.log.warn({ err, plate: row.plate }, 'live tax-due ingest failed')
-      })
-    }
+    // No automatic tax reminder, notification or enforcement action is raised from an AI reading, however confident or exact.
+    // Registry and tax information below is preliminary and shown for a person to verify.
 
     // The audit insert must not add a database round trip to every live read. audit() never throws.
     if (!crop || detections.length) {
@@ -753,27 +679,43 @@ export async function registerMobility(app: FastifyInstance) {
         resource: 'live',
         resourceId: null,
         meta: {
-          plate: primary?.plate || plate || null,
+          plate: primary?.plate || null,
           found: Boolean(primary?.found),
           locks: detections.length,
           matched: detections.filter((d) => d.found).length,
-          taxDueQueued: [...redPlates],
-          source: 'live',
+          detectionStatus: cvFrame.detectionStatus,
+          manualReview: detections.filter((d) => d.manualReview).length,
+          taxDueQueued: [],
+          source: cvFrame.source === 'simulated' ? 'simulated' : 'live',
         },
       })
     }
 
+    const reviewStatuses = ['low_confidence_ocr', 'ocr_failed', 'ocr_unavailable']
+    const debug = cvJson && typeof cvJson === 'object' ? ((cvJson as Record<string, unknown>).debug ?? null) : null
     return {
-      found: detections.some((d) => d.found) || Boolean(primary?.found),
-      plate: primary?.plate || plate,
-      ocrConfidence: primary && 'ocrConfidence' in primary ? Number(primary.ocrConfidence ?? 0) : (cv.ocrConfidence ?? 0),
+      // Legacy fields (unchanged names)
+      found: detections.some((d) => d.found),
+      plate: primary?.plate ?? '',
+      ocrConfidence: primary?.ocrConfidence ?? 0,
       taxStatus: primary?.taxStatus ?? null,
       vehicle: primary?.vehicle ?? null,
-      source: 'live',
-      note: cv.note || '',
-      debug: cv.debug ?? null,
+      source: cvFrame.source === 'simulated' ? 'simulated' : 'live',
+      note: cvFrame.note,
+      debug,
       detections,
       establishesViolation: false,
+      // CV contract (additive)
+      detectionStatus: cvFrame.detectionStatus,
+      systemError: cvFrame.systemError,
+      rawText: primary?.rawText ?? null,
+      detectionConfidence: primary?.detectionConfidence ?? null,
+      manualReview: cvFrame.manualReview || reviewStatuses.includes(cvFrame.detectionStatus) || detections.some((d) => d.manualReview),
+      reviewReasons: [...new Set([...cvFrame.reviewReasons, ...detections.flatMap((d) => d.reviewReasons)])],
+      plateBoxes: cvFrame.plateBoxes,
+      verification: primary ? primary.verification : evaluated.frameVerification,
+      registry: { ...registryContext(), available: evaluated.registryAvailable },
+      notice: NOT_A_VIOLATION,
     }
   })
 }

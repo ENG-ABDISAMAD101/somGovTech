@@ -1,0 +1,4 @@
+# The generator needs only these. Both are already installed in the project's Python 3.11 environment.
+# Nothing here is installed by the generator; there is no OpenCV, PyTorch, Ultralytics or GPU requirement.
+Pillow>=10.1   # ImageFont.load_default(size) (embedded font) needs Pillow 10.1+; developed against 12.2.0
+numpy>=1.26    # developed against 2.4.1

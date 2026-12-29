@@ -52,7 +52,7 @@ describe('connected SOMGOV flows', () => {
         vehicleClass: 'truck',
         detectionConfidence: 0.8,
         ocrConfidence: 0.4,
-        source: 'simulated',
+        source: 'recorded',
       },
     })
     assert.equal(low.statusCode, 200, low.body)
@@ -74,6 +74,61 @@ describe('connected SOMGOV flows', () => {
       },
     })
     assert.equal(outage.statusCode, 409)
+  })
+
+  it('rejects simulated detections sent with the CV service token', async () => {
+    const rejected = await app.inject({
+      method: 'POST',
+      url: '/detections/ingest',
+      headers: { 'x-cv-token': 'test-cv-token' },
+      payload: { cameraId: 'cam-km4', plateRaw: 'MGD-4821', vehicleClass: 'car', detectionConfidence: 0.9, ocrConfidence: 0.9, source: 'simulated' },
+    })
+    assert.equal(rejected.statusCode, 422, rejected.body)
+    assert.equal(rejected.json().error.code, 'SIMULATED_REJECTED')
+  })
+
+  it('never raises a tax reminder from a confident exact AI reading, but keeps preliminary tax info', async () => {
+    const plates = ['MGD-4821', 'BN-2290', 'SO-10021', 'HJ-4402', 'DG-7781', 'WZ-1503', 'M3L91']
+    const sawRed: string[] = []
+    for (const source of ['live', 'recorded'] as const) {
+      for (const plateRaw of plates) {
+        const r = await app.inject({
+          method: 'POST', url: '/detections/ingest', headers: { 'x-cv-token': 'test-cv-token' },
+          payload: { cameraId: 'cam-km4', plateRaw, vehicleClass: 'car', detectionConfidence: 0.99, ocrConfidence: 0.99, source },
+        })
+        assert.equal(r.statusCode, 200, r.body)
+        if (r.json().taxStatus === 'RED') sawRed.push(plateRaw)
+        assert.equal(r.json().establishesViolation, false)
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.ok(sawRed.length > 0, 'fixture must include an unpaid (RED) vehicle for this test to mean anything')
+    assert.equal(await app.db.collection('notifications').countDocuments({ kind: { $in: ['tax_due', 'tax_due_detection'] } }), 0)
+  })
+
+  it('exposes payment and deadline summaries beside the legacy tax status', async () => {
+    const access = await login('super@somgov.so')
+    const get = async (plate: string) => (await app.inject({ method: 'GET', url: `/vehicles/lookup?plate=${plate}`, headers: { authorization: `Bearer ${access}` } })).json().vehicle
+    const mgd = await get('MGD-4821')   // GREEN tax, licence expired: independent
+    assert.equal(mgd.taxStatus, 'GREEN'); assert.equal(mgd.taxSummary.paymentStatus, 'paid_verified'); assert.equal(mgd.licenseStatus, 'expired')
+    const bn = await get('BN-2290')     // partly paid, past its due date
+    assert.equal(bn.taxStatus, 'RED'); assert.equal(bn.taxSummary.paymentStatus, 'partially_paid'); assert.equal(bn.taxSummary.outstandingBalance, 300); assert.equal(bn.taxSummary.overdueCount, 1)
+    const so = await get('SO-10021')    // no assessment
+    assert.equal(so.taxStatus, 'GRAY'); assert.equal(so.taxSummary.paymentStatus, 'no_assessment'); assert.equal(so.taxSummary.missingAssessment, true)
+  })
+
+  it('refuses to rewrite financial records through a vehicle update, and leaves them intact', async () => {
+    const access = await login('super@somgov.so')
+    const before = await app.db.collection('taxAssessments').find({ vehicleId: 'veh-bn2290' }).toArray()
+    const payBefore = await app.db.collection('taxPayments').find({ vehicleId: 'veh-bn2290' }).toArray()
+    const r = await app.inject({ method: 'PATCH', url: '/vehicles/veh-bn2290', headers: { authorization: `Bearer ${access}` }, payload: { taxStatus: 'GREEN', color: 'green' } })
+    assert.equal(r.statusCode, 403, r.body)
+    assert.equal(r.json().error.code, 'TAX_STATUS_PROTECTED')
+    assert.deepEqual(await app.db.collection('taxAssessments').find({ vehicleId: 'veh-bn2290' }).toArray(), before)
+    assert.deepEqual(await app.db.collection('taxPayments').find({ vehicleId: 'veh-bn2290' }).toArray(), payBefore)
+    assert.notEqual((await app.db.collection('vehicles').findOne({ _id: 'veh-bn2290' }))?.color, 'green')   // refused before any write
+    const ok = await app.inject({ method: 'PATCH', url: '/vehicles/veh-bn2290', headers: { authorization: `Bearer ${access}` }, payload: { color: 'maroon' } })
+    assert.equal(ok.statusCode, 200, ok.body)   // ordinary updates still work
   })
 
   it('runs the connected demo', async () => {

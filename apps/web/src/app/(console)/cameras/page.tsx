@@ -56,8 +56,8 @@ const DISTRICT_FILTERS = [
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All status' },
-  { value: 'online', label: 'Online' },
-  { value: 'offline', label: 'Offline' },
+  { value: 'online', label: 'Configured online' },
+  { value: 'offline', label: 'Configured offline' },
   { value: 'degraded', label: 'Degraded' },
 ]
 
@@ -119,7 +119,7 @@ function StatusPill({ status, disabled }: { status?: string; disabled?: boolean 
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803d]">
         <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-        Online
+        Configured online
       </span>
     )
   }
@@ -140,7 +140,7 @@ function StatusPill({ status, disabled }: { status?: string; disabled?: boolean 
 }
 
 const SKELETON_COLUMNS: SkeletonColumn[] = [
-  { label: 'CCTV', kind: 'media' },
+  { label: 'Camera', kind: 'media' },
   { label: 'District', kind: 'text' },
   { label: 'Address', kind: 'stack' },
   { label: 'Type', kind: 'pill' },
@@ -153,7 +153,7 @@ function SkeletonCameras() {
   return (
     <PageSkeleton
       title={t('nav.cameras')}
-      description="Register CCTV, filter by district, and pin exact locations from the map."
+      description="Demo configuration. Enabling or disabling a camera here is an administrative setting, not a verified live CCTV connection. Changes are saved and audited."
       compact
       action
       stats={3}
@@ -211,7 +211,7 @@ export default function CamerasPage() {
     const active = cameras.filter((c) => !c.disabled)
     const online = active.filter((c) => c.connectionStatus === 'online').length
     const offline = active.filter((c) => c.connectionStatus === 'offline' || !c.connectionStatus).length
-    return { total: cameras.length, online, offline }
+    return { total: cameras.length, online, offline, active: active.length, inactive: cameras.length - active.length }
   }, [cameras])
 
   const filtered = useMemo(() => {
@@ -262,12 +262,9 @@ export default function CamerasPage() {
       const next = !camera.disabled
       await api(`/cameras/${camera.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          disabled: next,
-          connectionStatus: next ? 'offline' : camera.connectionStatus || 'offline',
-        }),
+        body: JSON.stringify({ disabled: next }),
       })
-      toast.success(next ? 'CCTV disabled' : 'CCTV enabled')
+      toast.success(next ? 'Camera disabled' : 'Camera enabled')
       await load()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Update failed')
@@ -340,7 +337,7 @@ export default function CamerasPage() {
           checkpointId: null,
         }),
       })
-      toast.success('CCTV registered')
+      toast.success('Camera registered')
       setCreateOpen(false)
       setCreateStep(1)
       await load()
@@ -373,7 +370,7 @@ export default function CamerasPage() {
           },
         }),
       })
-      toast.success('CCTV updated')
+      toast.success('Camera updated')
       setEditOpen(false)
       setEditing(null)
       await load()
@@ -392,7 +389,7 @@ export default function CamerasPage() {
         <div>
           <h1 className="text-[32px] font-semibold tracking-tight text-[#0f172a]">{t('nav.cameras')}</h1>
           <p className="mt-1 text-[14px] text-[#64748b]">
-            Register CCTV, filter by district, and pin exact locations from the map.
+            Demo configuration. Enabling or disabling a camera here is an administrative setting, not a verified live CCTV connection. Changes are saved and audited.
           </p>
         </div>
         <button
@@ -401,14 +398,14 @@ export default function CamerasPage() {
           className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[#111827] px-5 text-[14px] font-semibold text-white transition hover:bg-black"
         >
           <Plus className="h-4 w-4" strokeWidth={2} />
-          Register CCTV
+          Register Camera
         </button>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard label="Total CCTV" value={stats.total} icon={Cctv} tone="white" />
-        <StatCard label="Online" value={stats.online} icon={Signal} tone="green" />
-        <StatCard label="Offline" value={stats.offline} icon={WifiOff} tone="rose" />
+        <StatCard label="Total cameras" value={stats.total} icon={Cctv} tone="white" />
+        <StatCard label="Active (enabled)" value={stats.active} icon={Signal} tone="green" />
+        <StatCard label="Inactive (disabled)" value={stats.inactive} icon={WifiOff} tone="rose" />
       </div>
 
       <div className="rounded-2xl border border-[#e2e8f0] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
@@ -450,7 +447,7 @@ export default function CamerasPage() {
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="border-b border-[#e2e8f0] bg-[#F8FAFC] text-[12px] font-semibold uppercase tracking-[0.06em] text-[#64748b]">
               <tr>
-                <th className="px-4 py-3">CCTV</th>
+                <th className="px-4 py-3">Camera</th>
                 <th className="px-4 py-3">District</th>
                 <th className="px-4 py-3">Address</th>
                 <th className="px-4 py-3">Type</th>
@@ -462,7 +459,7 @@ export default function CamerasPage() {
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-12 text-center text-[#94a3b8]">
-                    No CCTV match these filters.
+                    No Camera match these filters.
                   </td>
                 </tr>
               ) : (
@@ -527,12 +524,13 @@ export default function CamerasPage() {
                             <Ban className="h-3.5 w-3.5" strokeWidth={1.85} />
                           </button>
                         )}
-                        <Link
-                          href={`/traffic?camera=${camera.id}`}
+                        <button
+                          type="button"
+                          onClick={() => openEdit(camera)}
                           className="inline-flex h-8 items-center justify-center rounded-lg border border-[#e2e8f0] bg-white px-2.5 text-[12px] font-semibold text-[#0f172a] transition hover:bg-[#F8FAFC]"
                         >
-                          Track
-                        </Link>
+                          Details
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -549,7 +547,7 @@ export default function CamerasPage() {
           setCreateOpen(open)
           if (!open) setCreateStep(1)
         }}
-        title="Register CCTV"
+        title="Register Camera"
         bare
         className="w-[min(560px,calc(100%-2rem))] max-h-[90vh] overflow-y-auto"
       >
@@ -596,7 +594,7 @@ export default function CamerasPage() {
                 Camera type
               </h2>
               <p className="mt-2 text-[14px] leading-relaxed text-[#9ca3af]">
-                Choose how this CCTV is mounted.
+                Choose how this Camera is mounted.
               </p>
               <div className="mt-5 border-t border-[#EFEFEF]" />
               <div className="mt-4 space-y-2">
@@ -644,7 +642,7 @@ export default function CamerasPage() {
                 Name
               </h2>
               <p className="mt-2 text-[14px] leading-relaxed text-[#9ca3af]">
-                Give this CCTV a clear label.
+                Give this Camera a clear label.
               </p>
               <div className="mt-5 border-t border-[#EFEFEF]" />
               <div className="mt-4 space-y-3.5">
@@ -765,7 +763,7 @@ export default function CamerasPage() {
             setEditing(null)
           }
         }}
-        title="Edit CCTV"
+        title="Edit Camera"
         bare
         className="w-[min(560px,calc(100%-2rem))] max-h-[90vh] overflow-y-auto"
       >
@@ -809,7 +807,7 @@ export default function CamerasPage() {
           {editStep === 1 ? (
             <>
               <h2 className="text-[26px] font-semibold leading-tight tracking-tight text-[#0a0a0a]">
-                Edit CCTV
+                Edit Camera
               </h2>
               <p className="mt-2 text-[14px] leading-relaxed text-[#9ca3af]">
                 Update identity and camera type.
@@ -855,7 +853,7 @@ export default function CamerasPage() {
                 Location
               </h2>
               <p className="mt-2 text-[14px] leading-relaxed text-[#9ca3af]">
-                District and map address for this CCTV.
+                District and map address for this Camera.
               </p>
               <div className="mt-5 border-t border-[#EFEFEF]" />
               <div className="mt-4 space-y-3.5">

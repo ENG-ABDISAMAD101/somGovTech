@@ -7,9 +7,10 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "demo": "tsx src/demo.ts",
-    "test": "tsx --test --test-timeout 600000 src/rbac.integration.test.ts src/flows.integration.test.ts src/cv-frames.test.ts src/cv-frames.integration.test.ts src/traffic-events.test.ts src/checkpoint-assignments.test.ts src/checkpoint-assignments.integration.test.ts",
+    "test": "tsx --test --test-timeout 600000 src/tax-workflow.integration.test.ts src/rbac.integration.test.ts src/flows.integration.test.ts src/cv-frames.test.ts src/cv-frames.integration.test.ts src/traffic-events.test.ts src/checkpoint-assignments.test.ts src/checkpoint-assignments.integration.test.ts src/cv-contract.test.ts src/tax-protect.test.ts src/cloud-guard.test.ts src/cloud-seed.test.ts",
     "typecheck": "tsc --noEmit",
-    "seed": "tsx src/seed-cli.ts"
+    "seed": "tsx src/seed-cli.ts",
+    "seed:cloud": "tsx src/seed-cloud.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.716.0",
